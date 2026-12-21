@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/dcp start
+ExecStart=/usr/local/bin/dcp-core start
 Restart=always
 RestartSec=5
 LimitNOFILE=65536

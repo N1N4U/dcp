@@ -79,6 +79,8 @@ async fn api_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
         let pid = Pid::from_u32(std::process::id());
         let mut sys = state.sys.lock().await;
+        sys.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
+        let cpus = sys.cpus().len().max(1) as f64;
         sys.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[pid]),
             true,
@@ -86,7 +88,8 @@ async fn api_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         );
         if let Some(p) = sys.process(pid) {
             let mb = (p.memory() as f64) / (1024.0 * 1024.0);
-            let cpu = (p.cpu_usage() as f64 * 100.0).round() / 100.0;
+            // Normalize per-core usage by logical CPU count to match Windows Task Manager (0-100%).
+            let cpu = ((p.cpu_usage() as f64 / cpus).clamp(0.0, 100.0) * 100.0).round() / 100.0;
             ((mb * 10.0).round() / 10.0, cpu)
         } else {
             (0.0, 0.0)

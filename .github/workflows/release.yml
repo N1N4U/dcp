@@ -48,10 +48,19 @@ jobs:
         run: cargo build --release --target x86_64-pc-windows-msvc --bin dcp-core
       - name: Build Windows AMD64 Tauri UI launcher (dcp.exe)
         run: cargo build --release --target x86_64-pc-windows-msvc --manifest-path desktop/Cargo.toml
-      - name: Build Windows Setup Wizard (Inno Setup)
+      - name: Package Windows portable ZIP
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
+          New-Item -ItemType Directory -Force staging | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/dcp-core.exe" "staging/dcp-core.exe"
+          Copy-Item "desktop/target/x86_64-pc-windows-msvc/release/dcp.exe" "staging/dcp.exe"
+          Copy-Item "desktop/icons/icon.ico" "staging/icon.ico"
+          Copy-Item "README.md" "staging/README.md"
+          Compress-Archive -Path "staging/*" -DestinationPath "dist/dcp-windows-amd64-portable.zip" -Force
+      - name: Build Windows Setup Wizard (Inno Setup)
+        shell: pwsh
+        run: |
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
             $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
             if (-not (Test-Path $isccPath)) {
@@ -60,30 +69,90 @@ jobs:
           }
           $iscc = if (Get-Command iscc -ErrorAction SilentlyContinue) { "iscc" } else { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           & $iscc "deploy\dcp-setup.iss"
-      # DEV PHASE: portable ZIP skipped for faster builds. Re-enable after dev:
-      # - name: Package portable ZIP
-      #   shell: pwsh
-      #   run: |
-      #     New-Item -ItemType Directory -Force staging | Out-Null
-      #     Copy-Item "target/x86_64-pc-windows-msvc/release/dcp.exe" "staging/dcp.exe"
-      #     Copy-Item "desktop/target/x86_64-pc-windows-msvc/release/dcp-desktop.exe" "staging/dcp-desktop.exe"
-      #     Copy-Item "desktop/icons/icon.ico" "staging/icon.ico"
-      #     Copy-Item "README.md" "staging/README.md"
-      #     Compress-Archive -Path "staging/*" -DestinationPath "dist/dcp-windows-amd64-portable.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
           name: dcp-windows-amd64
-          path: dist/dcp-windows-amd64-setup.exe
+          path: |
+            dist/dcp-windows-amd64-setup.exe
+            dist/dcp-windows-amd64-portable.zip
 
-  # DEV PHASE: Linux glibc (.deb + .tar.gz) and Alpine musl builds disabled for speed.
-  # Re-enable after dev phase when cutting versioned releases (v*).
+  build-linux-glibc:
+    needs: build-ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Linux glibc AMD64 binary (Debian / Ubuntu)
+        run: cargo build --release --target x86_64-unknown-linux-gnu --bin dcp-core
+      - name: Package tar.gz and .deb
+        run: |
+          mkdir -p dist pkg-tar deb/DEBIAN deb/usr/local/bin deb/lib/systemd/system
+          cp target/x86_64-unknown-linux-gnu/release/dcp-core pkg-tar/dcp-core
+          cp README.md deploy/dcp.service pkg-tar/
+          tar -czf dist/dcp-linux-amd64.tar.gz -C pkg-tar .
+
+          cp target/x86_64-unknown-linux-gnu/release/dcp-core deb/usr/local/bin/dcp-core
+          chmod 755 deb/usr/local/bin/dcp-core
+          cp deploy/dcp.service deb/lib/systemd/system/dcp.service
+          cat > deb/DEBIAN/control <<'EOF'
+          Package: dcp
+          Version: 0.1.0
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: N1N4U <n1n4ux@gmail.com>
+          Description: DCP - Device Control Protocol (MCP daemon)
+           Lightweight always-on Rust daemon exposing hosts to AI clients over MCP.
+          EOF
+          dpkg-deb --build deb dist/dcp-linux-amd64.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dcp-linux-glibc-amd64
+          path: |
+            dist/dcp-linux-amd64.tar.gz
+            dist/dcp-linux-amd64.deb
+
+  build-linux-musl:
+    needs: build-ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl tools (Alpine static build)
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build static musl AMD64 binary (Alpine)
+        run: cargo build --release --target x86_64-unknown-linux-musl --bin dcp-core
+      - name: Package tar.gz
+        run: |
+          mkdir -p dist pkg-musl
+          cp target/x86_64-unknown-linux-musl/release/dcp-core pkg-musl/dcp-core
+          cp README.md deploy/dcp.openrc pkg-musl/
+          tar -czf dist/dcp-linux-musl-amd64.tar.gz -C pkg-musl .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dcp-linux-musl-amd64
+          path: dist/dcp-linux-musl-amd64.tar.gz
 
   release:
     # DEV PHASE: publish a rolling `dev` release on every push to `main`.
     # When dev phase is complete, switch back to versioned tags:
     #   if: startsWith(github.ref, 'refs/tags/v')
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [build-windows]
+    needs: [build-windows, build-linux-glibc, build-linux-musl]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -127,9 +196,13 @@ jobs:
               "version": version,
               "tag": tag,
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "notes": f"Rolling dev build {version} (Windows Setup AMD64)",
+              "notes": f"Rolling build {version}",
               "platforms": {
                   "windows-x86_64-setup": entry("dcp-windows-amd64-setup.exe"),
+                  "windows-x86_64-portable": entry("dcp-windows-amd64-portable.zip"),
+                  "linux-x86_64-deb": entry("dcp-linux-amd64.deb"),
+                  "linux-x86_64-gnu": entry("dcp-linux-amd64.tar.gz"),
+                  "linux-x86_64-musl": entry("dcp-linux-musl-amd64.tar.gz"),
               },
           }
           with open("latest.json", "w") as f:
@@ -142,5 +215,9 @@ jobs:
           make_latest: "true"
           files: |
             dcp-windows-amd64-setup.exe
+            dcp-windows-amd64-portable.zip
+            dcp-linux-amd64.deb
+            dcp-linux-amd64.tar.gz
+            dcp-linux-musl-amd64.tar.gz
             latest.json
             SHA256SUMS.txt
