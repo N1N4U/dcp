@@ -273,10 +273,29 @@ async fn handle_mcp_rpc(
         "tools/call" => {
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let raw_args = serde_json::to_string_pretty(&tool_args).unwrap_or_default();
+            let (bounded_args, _) = dcp_core::truncate_utf8(&raw_args, 2048);
+            let args_preview = if ctx.sensitive_mode == dcp_core::SensitiveMode::Strict {
+                dcp_core::redact_secrets(&bounded_args)
+            } else {
+                bounded_args
+            };
+
             let started = std::time::Instant::now();
             match call_tool(&ctx, tool_name, &tool_args).await {
                 Ok(res) => {
                     let duration_ms = started.elapsed().as_millis() as u64;
+                    let raw_out = res
+                        .pointer("/content/0/text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let (bounded_out, _) = dcp_core::truncate_utf8(&raw_out, 2048);
+                    let output_preview = if ctx.sensitive_mode == dcp_core::SensitiveMode::Strict {
+                        dcp_core::redact_secrets(&bounded_out)
+                    } else {
+                        bounded_out
+                    };
                     state
                         .audit
                         .append(AuditEntry {
@@ -288,6 +307,8 @@ async fn handle_mcp_rpc(
                             ok: true,
                             detail: None,
                             duration_ms: Some(duration_ms),
+                            args: Some(args_preview),
+                            output: Some(output_preview),
                         })
                         .await;
                     state.emit(format!("tool:{tool_name}"));
@@ -306,8 +327,11 @@ async fn handle_mcp_rpc(
                             ok: false,
                             detail: Some(err.to_string()),
                             duration_ms: Some(duration_ms),
+                            args: Some(args_preview),
+                            output: None,
                         })
                         .await;
+                    state.emit(format!("tool:{tool_name}"));
                     json!({
                         "jsonrpc": "2.0",
                         "id": id,

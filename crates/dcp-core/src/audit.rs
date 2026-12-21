@@ -14,6 +14,10 @@ pub struct AuditEntry {
     pub detail: Option<String>,
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub args: Option<String>,
+    #[serde(default)]
+    pub output: Option<String>,
 }
 
 #[derive(Debug, Clone)]

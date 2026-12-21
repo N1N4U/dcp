@@ -114,17 +114,20 @@ body,
   border-left-color: var(--accent);
 }
 
-/* Secondary Sidebar */
+/* Secondary Sidebar — sleek rounded panel from left to middle */
 .pane {
   background: var(--pane);
-  border-right: 1px solid var(--line);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 8px 0 8px 8px;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
 }
 
 .pane-head {
-  height: 64px;
+  height: 56px;
   padding: 0 18px;
   border-bottom: 1px solid var(--line);
   display: flex;
@@ -297,6 +300,88 @@ body,
   justify-content: space-between;
   gap: 12px;
   flex-shrink: 0;
+}
+
+/* Expandable Audit / Agent Activity Inspector */
+.audit-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.audit-item {
+  border-bottom: 1px solid var(--line);
+}
+
+.audit-item:last-child {
+  border-bottom: none;
+}
+
+.audit-row {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  padding: 12px 20px;
+  display: grid;
+  grid-template-columns: 18px minmax(140px, 1.5fr) 1fr 90px 80px;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.audit-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.audit-chev {
+  color: var(--fg-dim);
+  display: grid;
+  place-items: center;
+  transition: transform 0.15s ease;
+}
+
+.audit-chev.open {
+  transform: rotate(90deg);
+  color: var(--fg);
+}
+
+.audit-detail {
+  padding: 0 20px 14px 50px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.audit-pre {
+  margin: 0;
+  padding: 10px 12px;
+  background: #141414;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-family: "Cascadia Code", Consolas, ui-monospace, monospace;
+  font-size: 12px;
+  color: #e4e4e7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.audit-pre.err {
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+  color: #fcd34d;
+}
+
+.audit-meta-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-dim);
+  margin-bottom: 4px;
 }
 
 .crumb {

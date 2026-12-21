@@ -36,6 +36,11 @@
   let updateInfo = $state(null);
   let updateBusy = $state(false);
   let installMsg = $state("");
+  let expandedAudit = $state({});
+
+  function toggleAudit(key) {
+    expandedAudit = { ...expandedAudit, [key]: !expandedAudit[key] };
+  }
 
   let selectedMode = $state("local");
   let publicUrl = $state("");
@@ -440,7 +445,7 @@
             </section>
           {/if}
 
-          <!-- Recent MCP Tool Calls Table (Concept A) -->
+          <!-- Recent MCP Tool Calls (expandable dropdown inspector) -->
           <section class="table-card">
             <div class="table-head">
               <h2>Recent MCP Tool Calls</h2>
@@ -449,19 +454,44 @@
             {#if !audit.length}
               <div class="muted" style="padding:18px">No tool calls recorded yet.</div>
             {:else}
-              <table>
-                <thead><tr><th>Tool Name</th><th>Timestamp</th><th>Status</th><th>Duration</th></tr></thead>
-                <tbody>
-                  {#each audit.slice(0, 12) as entry}
-                    <tr>
-                      <td class="mono" style="color:#fff">{entry.tool ?? entry.event}</td>
-                      <td class="mono muted">{fmtTime(entry.ts)}</td>
-                      <td><span class={entry.ok ? "pill-ok" : "pill-warn"}>{entry.ok ? "ok" : "err"}</span></td>
-                      <td class="mono muted">{entry.duration_ms != null ? `${entry.duration_ms}ms` : "—"}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
+              <div class="audit-list">
+                {#each audit.slice(0, 12) as entry, idx}
+                  {@const key = `ov-${entry.ts}-${idx}`}
+                  <div class="audit-item">
+                    <button type="button" class="audit-row" onclick={() => toggleAudit(key)}>
+                      <span class="audit-chev {expandedAudit[key] ? 'open' : ''}">›</span>
+                      <span class="mono" style="color:#fff">{entry.tool ?? entry.event}</span>
+                      <span class="mono muted">{fmtTime(entry.ts)}</span>
+                      <span><span class={entry.ok ? "pill-ok" : "pill-warn"}>{entry.ok ? "ok" : "err"}</span></span>
+                      <span class="mono muted" style="text-align:right">{entry.duration_ms != null ? `${entry.duration_ms}ms` : "—"}</span>
+                    </button>
+                    {#if expandedAudit[key]}
+                      <div class="audit-detail">
+                        <div class="muted" style="font-size:11px">Route: <span class="mono">{entry.route ?? "global"}</span></div>
+                        {#if entry.args}
+                          <div>
+                            <div class="audit-meta-label">Request / Arguments</div>
+                            <pre class="audit-pre">{entry.args}</pre>
+                          </div>
+                        {/if}
+                        {#if entry.detail}
+                          <div>
+                            <div class="audit-meta-label">Error</div>
+                            <pre class="audit-pre err">{entry.detail}</pre>
+                          </div>
+                        {:else if entry.output}
+                          <div>
+                            <div class="audit-meta-label">Output</div>
+                            <pre class="audit-pre">{entry.output}</pre>
+                          </div>
+                        {:else if !entry.args}
+                          <div class="muted" style="font-size:12px">No detailed payload captured (recorded on an older build).</div>
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
             {/if}
           </section>
 
@@ -546,23 +576,51 @@
 
         {:else if activeTab === "audit"}
           <section class="table-card">
-            <div class="table-head"><h2>Audit Log</h2></div>
+            <div class="table-head">
+              <h2>Audit Log</h2>
+              <span class="muted" style="font-size:12px">Click any row to inspect request &amp; output</span>
+            </div>
             {#if !audit.length}
               <div class="muted" style="padding:18px">No tool calls recorded yet.</div>
             {:else}
-              <table>
-                <thead><tr><th>Tool Name</th><th>Timestamp</th><th>Route</th><th>Status</th></tr></thead>
-                <tbody>
-                  {#each audit.slice(0, 50) as entry}
-                    <tr>
-                      <td class="mono" style="color:#fff">{entry.tool ?? entry.event}</td>
-                      <td class="mono muted">{fmtTime(entry.ts)}</td>
-                      <td class="mono muted">{entry.route ?? "global"}</td>
-                      <td><span class={entry.ok ? "pill-ok" : "pill-warn"}>{entry.ok ? "ok" : "err"}</span></td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
+              <div class="audit-list">
+                {#each audit.slice(0, 50) as entry, idx}
+                  {@const key = `au-${entry.ts}-${idx}`}
+                  <div class="audit-item">
+                    <button type="button" class="audit-row" onclick={() => toggleAudit(key)}>
+                      <span class="audit-chev {expandedAudit[key] ? 'open' : ''}">›</span>
+                      <span class="mono" style="color:#fff">{entry.tool ?? entry.event}</span>
+                      <span class="mono muted">{fmtTime(entry.ts)}</span>
+                      <span><span class={entry.ok ? "pill-ok" : "pill-warn"}>{entry.ok ? "ok" : "err"}</span></span>
+                      <span class="mono muted" style="text-align:right">{entry.duration_ms != null ? `${entry.duration_ms}ms` : "—"}</span>
+                    </button>
+                    {#if expandedAudit[key]}
+                      <div class="audit-detail">
+                        <div class="muted" style="font-size:11px">Route: <span class="mono">{entry.route ?? "global"}</span></div>
+                        {#if entry.args}
+                          <div>
+                            <div class="audit-meta-label">Request / Arguments</div>
+                            <pre class="audit-pre">{entry.args}</pre>
+                          </div>
+                        {/if}
+                        {#if entry.detail}
+                          <div>
+                            <div class="audit-meta-label">Error</div>
+                            <pre class="audit-pre err">{entry.detail}</pre>
+                          </div>
+                        {:else if entry.output}
+                          <div>
+                            <div class="audit-meta-label">Output</div>
+                            <pre class="audit-pre">{entry.output}</pre>
+                          </div>
+                        {:else if !entry.args}
+                          <div class="muted" style="font-size:12px">No detailed payload captured (recorded on an older build).</div>
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
             {/if}
           </section>
 
