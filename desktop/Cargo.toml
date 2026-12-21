@@ -1,0 +1,12 @@
+[package]
+name = "dcp-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "DCP — Device Control Protocol (Tauri v2 Desktop UI wrapper)"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
