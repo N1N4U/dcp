@@ -1,0 +1,460 @@
+use anyhow::{anyhow, Result};
+use dcp_core::{
+    classify_command, is_protected_delete, is_sensitive_path, redact_secrets, truncate_utf8,
+    AccessScope, CommandRisk, SensitiveMode,
+};
+use globset::Glob;
+use ignore::WalkBuilder;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use sysinfo::{Disks, System};
+use tokio::process::Command;
+
+const MAX_READ_BYTES: usize = 256 * 1024;
+const MAX_CMD_BYTES: usize = 128 * 1024;
+const DEFAULT_CMD_TIMEOUT_SECS: u64 = 120;
+
+#[derive(Debug, Clone)]
+pub struct ToolContext {
+    pub scope: AccessScope,
+    pub sensitive_mode: SensitiveMode,
+    pub read_only: bool,
+    pub blocked_tools: Vec<String>,
+    pub data_dir: PathBuf,
+}
+
+pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
+    let all = vec![
+        tool_def("read_file", "Read a file (absolute or relative to route root).", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+        })),
+        tool_def("list_directory", "List entries inside a directory.", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string", "default": "." } }
+        })),
+        tool_def("write_file", "Overwrite a file with new content.", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" }, "content": { "type": "string" } },
+            "required": ["path", "content"]
+        })),
+        tool_def("edit_file", "Replace an exact text match inside an existing file.", json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string" },
+                "target": { "type": "string" },
+                "replacement": { "type": "string" }
+            },
+            "required": ["path", "target", "replacement"]
+        })),
+        tool_def("create_file", "Create a new file (creates parent directories).", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" }, "content": { "type": "string" } },
+            "required": ["path", "content"]
+        })),
+        tool_def("delete_file", "Delete a file.", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+        })),
+        tool_def("create_directory", "Create a directory recursively.", json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+        })),
+        tool_def("glob_files", "Find files matching a glob pattern.", json!({
+            "type": "object",
+            "properties": { "pattern": { "type": "string" }, "path": { "type": "string", "default": "." } },
+            "required": ["pattern"]
+        })),
+        tool_def("search_file", "Search text across files under a directory.", json!({
+            "type": "object",
+            "properties": { "query": { "type": "string" }, "path": { "type": "string", "default": "." } },
+            "required": ["query"]
+        })),
+        tool_def("git_status", "Show git status summary.", json!({ "type": "object", "properties": {} })),
+        tool_def("git_branch", "Show current git branch and upstream.", json!({ "type": "object", "properties": {} })),
+        tool_def("git_diff", "Show git diff (bounded).", json!({ "type": "object", "properties": {} })),
+        tool_def("git_log", "Show recent git commits.", json!({
+            "type": "object",
+            "properties": { "limit": { "type": "integer", "default": 20 } }
+        })),
+        tool_def("run_command", "Execute a shell command in the route base directory.", json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "string" },
+                "cwd": { "type": "string" },
+                "timeout_secs": { "type": "integer" }
+            },
+            "required": ["command"]
+        })),
+        tool_def("list_drives", "List drives/partitions/mount points with free/total space.", json!({
+            "type": "object", "properties": {}
+        })),
+        tool_def("get_system_stats", "CPU, RAM, hostname, OS, and uptime overview.", json!({
+            "type": "object", "properties": {}
+        })),
+        tool_def("get_environment", "Safe runtime/OS metadata (no secret env values).", json!({
+            "type": "object", "properties": {}
+        })),
+        tool_def("get_project_context", "Load persisted cross-agent project notes.", json!({
+            "type": "object", "properties": {}
+        })),
+        tool_def("update_project_context", "Update persisted cross-agent project notes.", json!({
+            "type": "object",
+            "properties": { "notes": { "type": "string" } },
+            "required": ["notes"]
+        })),
+    ];
+
+    all.into_iter()
+        .filter(|t| {
+            let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if ctx.blocked_tools.iter().any(|b| b == name) {
+                return false;
+            }
+            if ctx.read_only
+                && matches!(
+                    name,
+                    "write_file"
+                        | "edit_file"
+                        | "create_file"
+                        | "delete_file"
+                        | "create_directory"
+                        | "run_command"
+                        | "update_project_context"
+                )
+            {
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
+pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value> {
+    if ctx.blocked_tools.iter().any(|b| b == name) {
+        return Err(anyhow!("tool '{name}' is blocked by policy"));
+    }
+
+    let text = match name {
+        "read_file" => {
+            let p = req_str(args, "path")?;
+            let abs = ctx.scope.resolve(p)?;
+            check_sensitive(p, ctx.sensitive_mode)?;
+            let raw = tokio::fs::read_to_string(&abs).await?;
+            let (out, _) = truncate_utf8(&raw, MAX_READ_BYTES);
+            if ctx.sensitive_mode == SensitiveMode::Strict {
+                redact_secrets(&out)
+            } else {
+                out
+            }
+        }
+        "list_directory" => {
+            let p = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let abs = ctx.scope.resolve(p)?;
+            let mut entries = Vec::new();
+            let mut rd = tokio::fs::read_dir(&abs).await?;
+            while let Some(ent) = rd.next_entry().await? {
+                let meta = ent.metadata().await.ok();
+                entries.push(json!({
+                    "name": ent.file_name().to_string_lossy(),
+                    "is_dir": meta.as_ref().map(|m| m.is_dir()).unwrap_or(false),
+                    "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                }));
+                if entries.len() >= 500 {
+                    break;
+                }
+            }
+            serde_json::to_string_pretty(&entries)?
+        }
+        "write_file" => {
+            ensure_writable(ctx)?;
+            let p = req_str(args, "path")?;
+            let content = req_str(args, "content")?;
+            let abs = ctx.scope.resolve(p)?;
+            check_sensitive(p, ctx.sensitive_mode)?;
+            if let Some(parent) = abs.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            tokio::fs::write(&abs, content).await?;
+            format!("Wrote {} bytes to {}", content.len(), abs.display())
+        }
+        "edit_file" => {
+            ensure_writable(ctx)?;
+            let p = req_str(args, "path")?;
+            let target = req_str(args, "target")?;
+            let replacement = req_str(args, "replacement")?;
+            let abs = ctx.scope.resolve(p)?;
+            check_sensitive(p, ctx.sensitive_mode)?;
+            let raw = tokio::fs::read_to_string(&abs).await?;
+            if !raw.contains(target) {
+                return Err(anyhow!("target text not found in {p}"));
+            }
+            let updated = raw.replacen(target, replacement, 1);
+            tokio::fs::write(&abs, &updated).await?;
+            format!("Updated {}", abs.display())
+        }
+        "create_file" => {
+            ensure_writable(ctx)?;
+            let p = req_str(args, "path")?;
+            let content = req_str(args, "content")?;
+            let abs = ctx.scope.resolve(p)?;
+            if abs.exists() {
+                return Err(anyhow!("file already exists: {p}"));
+            }
+            if let Some(parent) = abs.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            tokio::fs::write(&abs, content).await?;
+            format!("Created {}", abs.display())
+        }
+        "delete_file" => {
+            ensure_writable(ctx)?;
+            let p = req_str(args, "path")?;
+            if is_protected_delete(p, ctx.sensitive_mode) {
+                return Err(anyhow!("protected path cannot be deleted in strict mode: {p}"));
+            }
+            let abs = ctx.scope.resolve(p)?;
+            tokio::fs::remove_file(&abs).await?;
+            format!("Deleted {}", abs.display())
+        }
+        "create_directory" => {
+            ensure_writable(ctx)?;
+            let p = req_str(args, "path")?;
+            let abs = ctx.scope.resolve(p)?;
+            tokio::fs::create_dir_all(&abs).await?;
+            format!("Created directory {}", abs.display())
+        }
+        "glob_files" => {
+            let pattern = req_str(args, "pattern")?;
+            let base_arg = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let base = ctx.scope.resolve(base_arg)?;
+            let matcher = Glob::new(pattern)?.compile_matcher();
+            let mut hits = Vec::new();
+            for entry in WalkBuilder::new(&base).max_depth(Some(8)).build().flatten() {
+                if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    continue;
+                }
+                let rel = entry.path().strip_prefix(&base).unwrap_or(entry.path());
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                if ctx.sensitive_mode == SensitiveMode::Strict && is_sensitive_path(&rel_s) {
+                    continue;
+                }
+                if matcher.is_match(rel) || matcher.is_match(&rel_s) {
+                    hits.push(rel_s);
+                    if hits.len() >= 300 {
+                        break;
+                    }
+                }
+            }
+            serde_json::to_string_pretty(&hits)?
+        }
+        "search_file" => {
+            let query = req_str(args, "query")?;
+            let base_arg = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let base = ctx.scope.resolve(base_arg)?;
+            let mut matches = Vec::new();
+            for entry in WalkBuilder::new(&base).max_depth(Some(8)).build().flatten() {
+                if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    continue;
+                }
+                let rel = entry.path().strip_prefix(&base).unwrap_or(entry.path());
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                if ctx.sensitive_mode == SensitiveMode::Strict && is_sensitive_path(&rel_s) {
+                    continue;
+                }
+                let Ok(content) = std::fs::read_to_string(entry.path()) else {
+                    continue;
+                };
+                for (i, line) in content.lines().enumerate() {
+                    if line.contains(query) {
+                        let snippet = if ctx.sensitive_mode == SensitiveMode::Strict {
+                            redact_secrets(line)
+                        } else {
+                            line.to_string()
+                        };
+                        matches.push(format!("{rel_s}:{}: {}", i + 1, snippet));
+                        if matches.len() >= 200 {
+                            break;
+                        }
+                    }
+                }
+                if matches.len() >= 200 {
+                    break;
+                }
+            }
+            matches.join("\n")
+        }
+        "git_status" => run_shell_in(ctx.scope.base_dir(), "git status -sb", 20, ctx.sensitive_mode).await?,
+        "git_branch" => run_shell_in(ctx.scope.base_dir(), "git branch -vv", 20, ctx.sensitive_mode).await?,
+        "git_diff" => run_shell_in(ctx.scope.base_dir(), "git diff", 30, ctx.sensitive_mode).await?,
+        "git_log" => {
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).min(100);
+            run_shell_in(
+                ctx.scope.base_dir(),
+                &format!("git log --oneline -n {limit}"),
+                20,
+                ctx.sensitive_mode,
+            )
+            .await?
+        }
+        "run_command" => {
+            ensure_writable(ctx)?;
+            let cmd = req_str(args, "command")?;
+            let check = classify_command(cmd, ctx.sensitive_mode);
+            if check.risk == CommandRisk::Block {
+                return Err(anyhow!(check.reason.unwrap_or_else(|| "command blocked".into())));
+            }
+            let cwd = if let Some(c) = args.get("cwd").and_then(|v| v.as_str()) {
+                ctx.scope.resolve(c)?
+            } else {
+                ctx.scope.base_dir().to_path_buf()
+            };
+            let timeout = args
+                .get("timeout_secs")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(DEFAULT_CMD_TIMEOUT_SECS)
+                .min(600);
+            run_shell_in(&cwd, cmd, timeout, ctx.sensitive_mode).await?
+        }
+        "list_drives" => {
+            let disks = Disks::new_with_refreshed_list();
+            let list: Vec<Value> = disks
+                .iter()
+                .map(|d| {
+                    json!({
+                        "mount": d.mount_point().display().to_string(),
+                        "name": d.name().to_string_lossy(),
+                        "fs": d.file_system().to_string_lossy(),
+                        "total_bytes": d.total_space(),
+                        "available_bytes": d.available_space(),
+                    })
+                })
+                .collect();
+            serde_json::to_string_pretty(&list)?
+        }
+        "get_system_stats" => {
+            let mut sys = System::new_all();
+            sys.refresh_all();
+            serde_json::to_string_pretty(&json!({
+                "os": System::long_os_version(),
+                "hostname": System::host_name(),
+                "arch": std::env::consts::ARCH,
+                "uptime_secs": System::uptime(),
+                "total_memory_bytes": sys.total_memory(),
+                "used_memory_bytes": sys.used_memory(),
+                "cpu_count": sys.cpus().len(),
+            }))?
+        }
+        "get_environment" => serde_json::to_string_pretty(&json!({
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "base_dir": ctx.scope.base_dir().display().to_string(),
+            "scope": ctx.scope.slug().unwrap_or("global"),
+            "sensitive_mode": ctx.sensitive_mode,
+            "auto_accept": true,
+        }))?,
+        "get_project_context" => {
+            let p = context_file_path(ctx);
+            tokio::fs::read_to_string(&p).await.unwrap_or_default()
+        }
+        "update_project_context" => {
+            ensure_writable(ctx)?;
+            let notes = req_str(args, "notes")?;
+            let p = context_file_path(ctx);
+            if let Some(parent) = p.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            tokio::fs::write(&p, notes).await?;
+            "Project context saved.".to_string()
+        }
+        _ => return Err(anyhow!("unknown tool: {name}")),
+    };
+
+    Ok(json!({
+        "content": [{ "type": "text", "text": text }]
+    }))
+}
+
+fn tool_def(name: &str, description: &str, input_schema: Value) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": input_schema,
+    })
+}
+
+fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("missing required string argument '{key}'"))
+}
+
+fn ensure_writable(ctx: &ToolContext) -> Result<()> {
+    if ctx.read_only {
+        return Err(anyhow!("this endpoint is configured read-only"));
+    }
+    Ok(())
+}
+
+fn check_sensitive(path: &str, mode: SensitiveMode) -> Result<()> {
+    if mode == SensitiveMode::Strict && is_sensitive_path(path) {
+        return Err(anyhow!(
+            "sensitive path '{path}' blocked in strict mode (switch to idc mode to override)"
+        ));
+    }
+    Ok(())
+}
+
+fn context_file_path(ctx: &ToolContext) -> PathBuf {
+    let key = ctx.scope.slug().unwrap_or("global");
+    ctx.data_dir.join("context").join(format!("{key}.md"))
+}
+
+async fn run_shell_in(
+    cwd: &Path,
+    command: &str,
+    timeout_secs: u64,
+    mode: SensitiveMode,
+) -> Result<String> {
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", command]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", command]);
+        c
+    };
+
+    cmd.current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let fut = cmd.output();
+    let out = tokio::time::timeout(Duration::from_secs(timeout_secs), fut)
+        .await
+        .map_err(|_| anyhow!("command timed out after {timeout_secs}s"))??;
+
+    let mut combined = String::new();
+    combined.push_str(&String::from_utf8_lossy(&out.stdout));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !stderr.is_empty() {
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(&stderr);
+    }
+    let (bounded, _) = truncate_utf8(&combined, MAX_CMD_BYTES);
+    let safe = if mode == SensitiveMode::Strict {
+        redact_secrets(&bounded)
+    } else {
+        bounded
+    };
+    Ok(format!("exit={}\n{}", out.status.code().unwrap_or(-1), safe))
+}

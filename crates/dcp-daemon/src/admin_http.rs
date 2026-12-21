@@ -1,0 +1,385 @@
+use crate::state::AppState;
+use axum::{
+    extract::{Path, State},
+    http::{header, StatusCode, Uri},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
+    routing::{delete, get, post},
+    Json, Router,
+};
+use chrono::Utc;
+use dcp_auth::parse_ttl;
+use dcp_core::{RouteConfig, SensitiveMode, TunnelMode};
+use dcp_tunnel::check_dependency;
+use futures_util::stream::Stream;
+use rust_embed::Embed;
+use serde::Deserialize;
+use serde_json::json;
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio_stream::{wrappers::BroadcastStream, StreamExt};
+
+#[derive(Embed)]
+#[folder = "../../ui/dist"]
+struct UiAssets;
+
+pub fn build_ui_only_router() -> Router {
+    Router::new().fallback(static_handler)
+}
+
+pub fn build_admin_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/api/status", get(api_status))
+        .route("/api/config", get(api_get_config).put(api_put_config))
+        .route("/api/routes", get(api_list_routes).post(api_add_route))
+        .route("/api/routes/{slug}", delete(api_delete_route))
+        .route("/api/keys", get(api_list_keys).post(api_create_key))
+        .route("/api/keys/{id}", delete(api_revoke_key))
+        .route("/api/oauth/clients", get(api_oauth_clients))
+        .route("/api/tunnel", get(api_tunnel_status))
+        .route("/api/tunnel/configure", post(api_tunnel_configure))
+        .route("/api/tunnel/check-deps", post(api_check_deps))
+        .route("/api/tunnel/restart", post(api_restart_tunnel))
+        .route("/api/audit", get(api_audit))
+        .route("/api/events", get(api_events))
+        .with_state(state)
+        .fallback(static_handler)
+}
+
+async fn static_handler(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let target = if path.is_empty() { "index.html" } else { path };
+
+    if let Some(content) = UiAssets::get(target).or_else(|| UiAssets::get("index.html")) {
+        let mime = mime_guess::from_path(if UiAssets::get(target).is_some() {
+            target
+        } else {
+            "index.html"
+        })
+        .first_or_octet_stream();
+        return ([(header::CONTENT_TYPE, mime.as_ref())], content.data).into_response();
+    }
+
+    (StatusCode::NOT_FOUND, "UI bundle missing — build ui/").into_response()
+}
+
+async fn api_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let tunnel = state.tunnel_status.read().await.clone();
+    let sessions: Vec<_> = state.sessions.read().await.values().cloned().collect();
+    let uptime = (Utc::now() - state.started_at).num_seconds();
+
+    Json(json!({
+        "name": "DCP",
+        "full_name": "Device Control Protocol",
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "admin_port": cfg.admin_port,
+        "mcp_port": cfg.mcp_port,
+        "expose_ui": cfg.expose_ui,
+        "sensitive_mode": cfg.sensitive_mode,
+        "auto_accept": cfg.auto_accept,
+        "retry_interval_secs": cfg.retry_interval_secs,
+        "default_root": cfg.default_root,
+        "active_sessions": sessions.len(),
+        "sessions": sessions,
+        "uptime_secs": uptime,
+        "tunnel": tunnel,
+    }))
+}
+
+async fn api_get_config(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.config.read().await.clone())
+}
+
+#[derive(Deserialize)]
+struct PatchConfig {
+    sensitive_mode: Option<SensitiveMode>,
+    auto_accept: Option<bool>,
+    expose_ui: Option<bool>,
+    retry_interval_secs: Option<u64>,
+    tunnel_mode: Option<TunnelMode>,
+    public_url: Option<String>,
+    ngrok_domain: Option<String>,
+}
+
+async fn api_put_config(
+    State(state): State<Arc<AppState>>,
+    Json(patch): Json<PatchConfig>,
+) -> Response {
+    let mut cfg = state.config.write().await;
+    if let Some(m) = patch.sensitive_mode {
+        cfg.sensitive_mode = m;
+    }
+    if let Some(v) = patch.auto_accept {
+        cfg.auto_accept = v;
+    }
+    if let Some(v) = patch.expose_ui {
+        cfg.expose_ui = v;
+    }
+    if let Some(v) = patch.retry_interval_secs {
+        cfg.retry_interval_secs = v.max(5);
+    }
+    if let Some(m) = patch.tunnel_mode {
+        cfg.tunnel.mode = m;
+    }
+    if let Some(u) = patch.public_url {
+        cfg.tunnel.public_url = if u.trim().is_empty() { None } else { Some(u) };
+    }
+    if let Some(d) = patch.ngrok_domain {
+        cfg.tunnel.ngrok_domain = if d.trim().is_empty() { None } else { Some(d) };
+    }
+    if let Err(e) = cfg.save(&state.config_path) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let snapshot = cfg.clone();
+    drop(cfg);
+    state.emit("config_updated");
+    Json(snapshot).into_response()
+}
+
+async fn api_list_routes(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.config.read().await.routes.clone())
+}
+
+#[derive(Deserialize)]
+struct AddRouteBody {
+    slug: String,
+    path: String,
+    sensitive_mode: Option<SensitiveMode>,
+    #[serde(default)]
+    read_only: bool,
+    description: Option<String>,
+}
+
+async fn api_add_route(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<AddRouteBody>,
+) -> Response {
+    let slug = body.slug.trim().to_string();
+    if slug.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "slug is required" })),
+        )
+            .into_response();
+    }
+    let mut cfg = state.config.write().await;
+    cfg.routes.insert(
+        slug.clone(),
+        RouteConfig {
+            path: PathBuf::from(body.path),
+            sensitive_mode: body.sensitive_mode,
+            read_only: body.read_only,
+            description: body.description,
+        },
+    );
+    if let Err(e) = cfg.save(&state.config_path) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    state.emit("routes_updated");
+    Json(json!({ "ok": true, "slug": slug })).into_response()
+}
+
+async fn api_delete_route(
+    State(state): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+) -> Response {
+    let mut cfg = state.config.write().await;
+    let removed = cfg.routes.remove(&slug).is_some();
+    let _ = cfg.save(&state.config_path);
+    state.emit("routes_updated");
+    Json(json!({ "removed": removed })).into_response()
+}
+
+async fn api_list_keys(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.auth.list_api_keys().await)
+}
+
+#[derive(Deserialize)]
+struct CreateKeyBody {
+    label: String,
+    #[serde(default = "default_scope")]
+    scope: String,
+    #[serde(default = "default_ttl")]
+    ttl: String,
+}
+
+fn default_scope() -> String {
+    "*".to_string()
+}
+
+fn default_ttl() -> String {
+    "never".to_string()
+}
+
+async fn api_create_key(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<CreateKeyBody>,
+) -> Response {
+    let ttl = match parse_ttl(&body.ttl) {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    match state.auth.create_api_key(body.label, body.scope, ttl).await {
+        Ok((raw_key, meta)) => (
+            StatusCode::CREATED,
+            Json(json!({ "key": raw_key, "meta": meta })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_revoke_key(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let removed = state.auth.revoke_api_key(&id).await.unwrap_or(false);
+    Json(json!({ "revoked": removed }))
+}
+
+async fn api_oauth_clients(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.auth.list_oauth_clients().await)
+}
+
+async fn api_tunnel_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = state.config.read().await.clone();
+    let secrets = state.auth.get_secrets().await;
+    let status = state.tunnel_status.read().await.clone();
+    Json(json!({
+        "status": status,
+        "mode": cfg.tunnel.mode,
+        "public_url": cfg.tunnel.public_url,
+        "ngrok_domain": cfg.tunnel.ngrok_domain,
+        "has_cloudflare_token": secrets.cloudflare_tunnel_token.as_deref().is_some_and(|s| !s.is_empty()),
+        "has_ngrok_token": secrets.ngrok_authtoken.as_deref().is_some_and(|s| !s.is_empty()),
+    }))
+}
+
+#[derive(Deserialize)]
+struct ConfigureTunnelBody {
+    mode: TunnelMode,
+    public_url: Option<String>,
+    ngrok_domain: Option<String>,
+    cloudflare_tunnel_token: Option<String>,
+    ngrok_authtoken: Option<String>,
+    #[serde(default)]
+    restart: bool,
+}
+
+async fn api_tunnel_configure(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ConfigureTunnelBody>,
+) -> Response {
+    {
+        let mut cfg = state.config.write().await;
+        cfg.tunnel.mode = body.mode;
+        if let Some(u) = body.public_url {
+            let trimmed = u.trim();
+            cfg.tunnel.public_url = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+        if let Some(d) = body.ngrok_domain {
+            let trimmed = d.trim();
+            cfg.tunnel.ngrok_domain = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+        if let Err(e) = cfg.save(&state.config_path) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    }
+
+    let mut secrets = state.auth.get_secrets().await;
+    let mut dirty = false;
+    if let Some(tok) = body.cloudflare_tunnel_token {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() {
+            secrets.cloudflare_tunnel_token = Some(trimmed.to_string());
+            dirty = true;
+        }
+    }
+    if let Some(tok) = body.ngrok_authtoken {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() {
+            secrets.ngrok_authtoken = Some(trimmed.to_string());
+            dirty = true;
+        }
+    }
+    if dirty {
+        if let Err(e) = state.auth.update_secrets(secrets).await {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    }
+
+    if body.restart {
+        state.restart_tunnel().await;
+    } else {
+        state.emit("tunnel_configured");
+    }
+
+    Json(json!({ "ok": true, "mode": body.mode })).into_response()
+}
+
+async fn api_check_deps() -> impl IntoResponse {
+    Json(json!([
+        check_dependency("cloudflared"),
+        check_dependency("ngrok"),
+    ]))
+}
+
+async fn api_restart_tunnel(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    state.restart_tunnel().await;
+    Json(json!({ "ok": true }))
+}
+
+async fn api_audit(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.audit.recent(100).await)
+}
+
+async fn api_events(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.events.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|res| {
+        res.ok()
+            .map(|msg| Ok(Event::default().data(msg)))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}

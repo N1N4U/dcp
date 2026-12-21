@@ -1,0 +1,160 @@
+name: Build & Release (AMD64)
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  build-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package.json
+      - run: npm install
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+
+  build-windows:
+    needs: build-ui
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Windows AMD64 binary
+        run: cargo build --release --target x86_64-pc-windows-msvc --bin dcp
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          New-Item -ItemType Directory -Force staging | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/dcp.exe" "staging/dcp.exe"
+          Copy-Item "README.md" "staging/README.md"
+          Compress-Archive -Path "staging/*" -DestinationPath "dist/dcp-windows-amd64-portable.zip" -Force
+      - name: Build Windows Setup Wizard (Inno Setup)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (-not (Test-Path $isccPath)) {
+              choco install innosetup -y --no-progress
+            }
+          }
+          $iscc = if (Get-Command iscc -ErrorAction SilentlyContinue) { "iscc" } else { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $iscc "deploy\dcp-setup.iss"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dcp-windows-amd64
+          path: |
+            dist/dcp-windows-amd64-portable.zip
+            dist/dcp-windows-amd64-setup.exe
+
+  build-linux-glibc:
+    needs: build-ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Linux glibc AMD64 binary (Debian / Ubuntu)
+        run: cargo build --release --target x86_64-unknown-linux-gnu --bin dcp
+      - name: Package tar.gz and .deb
+        run: |
+          mkdir -p dist pkg-tar deb/DEBIAN deb/usr/local/bin deb/lib/systemd/system
+          cp target/x86_64-unknown-linux-gnu/release/dcp pkg-tar/dcp
+          cp README.md deploy/dcp.service pkg-tar/
+          tar -czf dist/dcp-linux-amd64.tar.gz -C pkg-tar .
+
+          cp target/x86_64-unknown-linux-gnu/release/dcp deb/usr/local/bin/dcp
+          chmod 755 deb/usr/local/bin/dcp
+          cp deploy/dcp.service deb/lib/systemd/system/dcp.service
+          cat > deb/DEBIAN/control <<'EOF'
+          Package: dcp
+          Version: 0.1.0
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: N1N4U <n1n4ux@gmail.com>
+          Description: DCP - Device Control Protocol (MCP daemon)
+           Lightweight always-on Rust daemon exposing hosts to AI clients over MCP.
+          EOF
+          dpkg-deb --build deb dist/dcp-linux-amd64.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dcp-linux-glibc-amd64
+          path: |
+            dist/dcp-linux-amd64.tar.gz
+            dist/dcp-linux-amd64.deb
+
+  build-linux-musl:
+    needs: build-ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install musl tools (Alpine static build)
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build static musl AMD64 binary (Alpine)
+        run: cargo build --release --target x86_64-unknown-linux-musl --bin dcp
+      - name: Package tar.gz
+        run: |
+          mkdir -p dist pkg-musl
+          cp target/x86_64-unknown-linux-musl/release/dcp pkg-musl/dcp
+          cp README.md deploy/dcp.openrc pkg-musl/
+          tar -czf dist/dcp-linux-musl-amd64.tar.gz -C pkg-musl .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dcp-linux-musl-amd64
+          path: dist/dcp-linux-musl-amd64.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-linux-glibc, build-linux-musl]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dcp-*
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dcp-windows-amd64-setup.exe
+            dcp-windows-amd64-portable.zip
+            dcp-linux-amd64.deb
+            dcp-linux-amd64.tar.gz
+            dcp-linux-musl-amd64.tar.gz

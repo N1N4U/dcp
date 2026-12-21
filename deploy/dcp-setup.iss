@@ -1,0 +1,117 @@
+; Inno Setup script for DCP — Device Control Protocol (Windows AMD64 Setup Wizard)
+#define AppName "DCP"
+#define AppFullName "Device Control Protocol"
+#define AppVersion "0.1.0"
+#define AppPublisher "N1N4U"
+#define AppURL "https://github.com/N1N4U/dcp"
+#define AppExeName "dcp.exe"
+
+[Setup]
+AppId={{D6E9C7B2-7A4A-4C9C-9F3E-4B1C8A2D5E01}
+AppName={#AppName}
+AppVerName={#AppName} {#AppVersion}
+AppVersion={#AppVersion}
+AppPublisher={#AppPublisher}
+AppPublisherURL={#AppURL}
+DefaultDirName={localappdata}\Programs\DCP
+DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+PrivilegesRequired=lowest
+OutputDir=..\dist
+OutputBaseFilename=dcp-windows-amd64-setup
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+ChangesEnvironment=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "addpath"; Description: "Add DCP to user PATH"; Flags: checkedonce
+Name: "autostart"; Description: "Start DCP automatically when signing in to Windows"; Flags: checkedonce
+
+[Files]
+Source: "..\target\x86_64-pc-windows-msvc\release\dcp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\Start DCP"; Filename: "{app}\{#AppExeName}"; Parameters: "start"
+Name: "{group}\Open DCP Dashboard"; Filename: "http://127.0.0.1:5555"
+Name: "{group}\Uninstall DCP"; Filename: "{uninstallexe}"
+
+[Registry]
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addpath; Check: NeedsAddPath('{app}')
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DCP"; ValueData: """{app}\{#AppExeName}"" start"; Tasks: autostart
+
+[Run]
+Filename: "{app}\{#AppExeName}"; Parameters: "init --admin-port {code:GetAdminPort} --mcp-port {code:GetMcpPort} --tunnel {code:GetTunnelMode}"; Flags: runhidden waituntilterminated
+Filename: "{app}\{#AppExeName}"; Parameters: "start"; Description: "Start DCP daemon now"; Flags: nowait postinstall skipifsilent
+
+[Code]
+var
+  ConfigPage: TInputQueryWizardPage;
+  TunnelPage: TInputOptionWizardPage;
+
+procedure InitializeWizard;
+begin
+  ConfigPage := CreateInputQueryPage(
+    wpSelectTasks,
+    'Network Ports',
+    'Choose the local ports DCP will listen on.',
+    'The Admin UI runs locally on port 5555. Your tunnel (Cloudflare or ngrok) points to the MCP port.'
+  );
+  ConfigPage.Add('Admin UI Port:', False);
+  ConfigPage.Add('MCP + Auth Port:', False);
+  ConfigPage.Values[0] := '5555';
+  ConfigPage.Values[1] := '55555';
+
+  TunnelPage := CreateInputOptionPage(
+    ConfigPage.ID,
+    'Tunnel Mode',
+    'Select how AI clients will connect to DCP.',
+    'You can switch modes or add tokens anytime later in the web dashboard.',
+    True,
+    False
+  );
+  TunnelPage.Add('Local / LAN only (no tunnel)');
+  TunnelPage.Add('Cloudflare Quick Tunnel (trycloudflare.com — temp URL)');
+  TunnelPage.Add('Cloudflare Named Tunnel (cloudflared — permanent custom domain)');
+  TunnelPage.Add('ngrok (optional static domain)');
+  TunnelPage.SelectedValueIndex := 0;
+end;
+
+function GetAdminPort(Param: String): String;
+begin
+  Result := ConfigPage.Values[0];
+end;
+
+function GetMcpPort(Param: String): String;
+begin
+  Result := ConfigPage.Values[1];
+end;
+
+function GetTunnelMode(Param: String): String;
+begin
+  case TunnelPage.SelectedValueIndex of
+    1: Result := 'cloudflare-quick';
+    2: Result := 'cloudflare-named';
+    3: Result := 'ngrok';
+  else
+    Result := 'local';
+  end;
+end;
+
+function NeedsAddPath(Param: String): Boolean;
+var
+  OrigPath: String;
+begin
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath) then
+  begin
+    Result := True;
+    exit;
+  end;
+  Result := Pos(';' + Param + ';', ';' + OrigPath + ';') = 0;
+end;
