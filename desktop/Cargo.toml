@@ -3,7 +3,11 @@ name = "dcp-desktop"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "DCP — Device Control Protocol (Tauri v2 Desktop UI wrapper)"
+description = "DCP — Device Control Protocol (Tauri v2 UI launcher)"
+
+[[bin]]
+name = "dcp"
+path = "src/main.rs"
 
 [workspace]
 

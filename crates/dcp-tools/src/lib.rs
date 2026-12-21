@@ -1,4 +1,5 @@
 mod extra;
+mod extra2;
 
 use anyhow::{anyhow, Result};
 use dcp_core::{
@@ -224,6 +225,53 @@ pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
         tool_def("bridge_status", "Inspect DCP runtime metadata, route scope, and policy mode.", json!({ "type": "object", "properties": {} })),
         tool_def("bridge_logs", "Read recent DCP audit log entries.", json!({
             "type": "object", "properties": { "limit": { "type": "integer", "default": 30 } }
+        })),
+        // Keyboard & Hotkeys
+        tool_def("type_text", "Type text via keyboard simulation (Windows desktop).", json!({
+            "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"]
+        })),
+        tool_def("send_hotkey", "Send keyboard hotkey (SendKeys syntax e.g. ^c, ^v, {ENTER}, %{TAB}).", json!({
+            "type": "object", "properties": { "keys": { "type": "string" } }, "required": ["keys"]
+        })),
+        // Docker / Podman
+        tool_def("docker_ps", "List Docker or Podman containers.", json!({
+            "type": "object", "properties": { "all": { "type": "boolean", "default": false } }
+        })),
+        tool_def("docker_logs", "Tail logs of a Docker/Podman container.", json!({
+            "type": "object", "properties": { "container": { "type": "string" }, "tail": { "type": "integer", "default": 100 } }, "required": ["container"]
+        })),
+        tool_def("docker_restart", "Restart a Docker/Podman container.", json!({
+            "type": "object", "properties": { "container": { "type": "string" } }, "required": ["container"]
+        })),
+        // Network Diagnostics
+        tool_def("ping_host", "Ping a host or IP.", json!({
+            "type": "object", "properties": { "host": { "type": "string" }, "count": { "type": "integer", "default": 4 } }, "required": ["host"]
+        })),
+        tool_def("dns_lookup", "Run DNS lookup via nslookup.", json!({
+            "type": "object", "properties": { "host": { "type": "string" } }, "required": ["host"]
+        })),
+        tool_def("public_ip", "Get this machine's public outbound IP.", json!({ "type": "object", "properties": {} })),
+        // Script Runner & Databases
+        tool_def("run_script", "Run an inline script (py, js, ps1, sh) and return output.", json!({
+            "type": "object",
+            "properties": { "lang": { "type": "string", "enum": ["py", "js", "ps1", "sh"] }, "code": { "type": "string" }, "cwd": { "type": "string" } },
+            "required": ["lang", "code"]
+        })),
+        tool_def("sqlite_query", "Query a local SQLite database file (returns JSON rows).", json!({
+            "type": "object", "properties": { "db_path": { "type": "string" }, "sql": { "type": "string" } }, "required": ["db_path", "sql"]
+        })),
+        tool_def("postgres_query", "Query Postgres via psql CLI.", json!({
+            "type": "object", "properties": { "dsn": { "type": "string" }, "sql": { "type": "string" } }, "required": ["dsn", "sql"]
+        })),
+        tool_def("redis_cmd", "Run a Redis command via redis-cli.", json!({
+            "type": "object", "properties": { "url": { "type": "string" }, "command": { "type": "string" } }, "required": ["command"]
+        })),
+        // Browser CDP
+        tool_def("browser_list_tabs", "List tabs from a Chrome/Edge CDP debug port (default 9222).", json!({
+            "type": "object", "properties": { "cdp_port": { "type": "integer", "default": 9222 } }
+        })),
+        tool_def("browser_open_cdp", "Open a URL as a new tab in a Chrome/Edge CDP browser.", json!({
+            "type": "object", "properties": { "url": { "type": "string" }, "cdp_port": { "type": "integer", "default": 9222 } }, "required": ["url"]
         })),
     ];
 
@@ -739,6 +787,25 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
         // Self-Management
         "bridge_status" => extra::bridge_status(ctx).await?,
         "bridge_logs" => extra::bridge_logs(ctx, args).await?,
+        // Keyboard & Hotkeys
+        "type_text" => { ensure_writable(ctx)?; extra2::type_text(args).await? }
+        "send_hotkey" => { ensure_writable(ctx)?; extra2::send_hotkey(args).await? }
+        // Docker / Podman
+        "docker_ps" => extra2::docker_ps(args).await?,
+        "docker_logs" => extra2::docker_logs(ctx, args).await?,
+        "docker_restart" => { ensure_writable(ctx)?; extra2::docker_restart(args).await? }
+        // Network Diagnostics
+        "ping_host" => extra2::ping_host(args).await?,
+        "dns_lookup" => extra2::dns_lookup(args).await?,
+        "public_ip" => extra2::public_ip().await?,
+        // Script Runner & Databases
+        "run_script" => { ensure_writable(ctx)?; extra2::run_script(ctx, args).await? }
+        "sqlite_query" => extra2::sqlite_query(ctx, args).await?,
+        "postgres_query" => extra2::postgres_query(args).await?,
+        "redis_cmd" => extra2::redis_cmd(args).await?,
+        // Browser CDP
+        "browser_list_tabs" => extra2::browser_list_tabs(args).await?,
+        "browser_open_cdp" => extra2::browser_open_cdp(args).await?,
         _ => return Err(anyhow!("unknown tool: {name}")),
     };
 

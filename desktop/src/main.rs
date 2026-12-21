@@ -32,9 +32,9 @@ fn ensure_daemon_started() {
         .and_then(|p| {
             p.parent().map(|dir| {
                 if cfg!(windows) {
-                    dir.join("dcp.exe")
+                    dir.join("dcp-core.exe")
                 } else {
-                    dir.join("dcp")
+                    dir.join("dcp-core")
                 }
             })
         })
@@ -42,7 +42,7 @@ fn ensure_daemon_started() {
 
     let bin = sibling
         .map(|p| p.into_os_string())
-        .unwrap_or_else(|| if cfg!(windows) { "dcp.exe".into() } else { "dcp".into() });
+        .unwrap_or_else(|| if cfg!(windows) { "dcp-core.exe".into() } else { "dcp-core".into() });
 
     let mut cmd = Command::new(bin);
     cmd.arg("start")
@@ -84,7 +84,7 @@ fn stop_daemon_processes() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        for img in ["dcp.exe", "cloudflared.exe", "ngrok.exe"] {
+        for img in ["dcp-core.exe", "cloudflared.exe", "ngrok.exe"] {
             let _ = Command::new("taskkill")
                 .args(["/F", "/IM", img])
                 .creation_flags(0x0800_0000)

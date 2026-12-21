@@ -5,6 +5,7 @@ cd /d "%~dp0"
 
 echo [1/4] Stopping running DCP processes...
 taskkill /f /im dcp-desktop.exe >nul 2>&1
+taskkill /f /im dcp-core.exe >nul 2>&1
 taskkill /f /im dcp.exe >nul 2>&1
 taskkill /f /im cloudflared.exe >nul 2>&1
 
@@ -19,15 +20,15 @@ if errorlevel 1 (
 )
 popd
 
-echo [3/4] Building DCP daemon...
-cargo build --bin dcp
+echo [3/4] Building DCP daemon (dcp-core.exe)...
+cargo build --bin dcp-core
 if errorlevel 1 (
     echo Cargo build failed.
     pause
     exit /b 1
 )
 
-echo [4/4] Starting DCP (UI: http://127.0.0.1:5555  MCP: http://127.0.0.1:55555/mcp)...
+echo [4/4] Starting DCP (UI: http://127.0.0.1:5555  DCP: http://127.0.0.1:55555/dcp)...
 start "" "http://127.0.0.1:5555"
-"%~dp0target\debug\dcp.exe" start
+"%~dp0target\debug\dcp-core.exe" start
 pause

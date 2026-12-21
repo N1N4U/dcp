@@ -44,9 +44,9 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
-      - name: Build Windows AMD64 daemon binary
-        run: cargo build --release --target x86_64-pc-windows-msvc --bin dcp
-      - name: Build Windows AMD64 Tauri desktop launcher
+      - name: Build Windows AMD64 daemon binary (dcp-core.exe)
+        run: cargo build --release --target x86_64-pc-windows-msvc --bin dcp-core
+      - name: Build Windows AMD64 Tauri UI launcher (dcp.exe)
         run: cargo build --release --target x86_64-pc-windows-msvc --manifest-path desktop/Cargo.toml
       - name: Build Windows Setup Wizard (Inno Setup)
         shell: pwsh
