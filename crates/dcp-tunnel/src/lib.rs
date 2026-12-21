@@ -132,7 +132,7 @@ pub fn spawn_supervisor(
                 let mut s = status.write().await;
                 s.mode = TunnelMode::Local;
                 s.connected = true;
-                s.public_url = Some(format!("http://127.0.0.1:{}/mcp", params.mcp_port));
+                s.public_url = Some(format!("http://127.0.0.1:{}/dcp", params.mcp_port));
                 s.last_error = None;
                 s.updated_at = Utc::now();
             }
@@ -262,11 +262,11 @@ async fn start_cloudflared_quick(
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(m) = re.find(&line) {
                     let mut s = status_clone.write().await;
-                    s.public_url = Some(format!("{}/mcp", m.as_str()));
+                    s.public_url = Some(format!("{}/dcp", m.as_str()));
                     s.connected = true;
                     s.last_error = None;
                     s.updated_at = Utc::now();
-                    tracing::info!("Cloudflare Quick Tunnel ready: {}/mcp", m.as_str());
+                    tracing::info!("Cloudflare Quick Tunnel ready: {}/dcp", m.as_str());
                 }
             }
         });
@@ -297,7 +297,7 @@ async fn start_cloudflared_named(
     let public_url = params
         .configured_public_url
         .clone()
-        .map(|u| format!("{}/mcp", u.trim_end_matches('/')));
+        .map(|u| format!("{}/dcp", u.trim_end_matches('/')));
 
     if let Some(stderr) = child.stderr.take() {
         let status_clone = Arc::clone(&status);
@@ -355,11 +355,11 @@ async fn start_ngrok(
                 if let Some(cap) = re.captures(&line) {
                     let base = cap[1].trim_end_matches('/');
                     let mut s = status_clone.write().await;
-                    s.public_url = Some(format!("{base}/mcp"));
+                    s.public_url = Some(format!("{base}/dcp"));
                     s.connected = true;
                     s.last_error = None;
                     s.updated_at = Utc::now();
-                    tracing::info!("ngrok tunnel ready: {base}/mcp");
+                    tracing::info!("ngrok tunnel ready: {base}/dcp");
                 }
             }
         });

@@ -54,13 +54,13 @@
   let activeFlow = $derived(FLOWS.find((f) => f.id === selectedMode) ?? FLOWS[0]);
   let depForActive = $derived(activeFlow.dep ? deps.find((d) => d.name === activeFlow.dep) : null);
   let baseUrl = $derived(
-    status?.tunnel.public_url ?? `http://127.0.0.1:${status?.mcp_port ?? 55555}/mcp`
+    status?.tunnel.public_url ?? `http://127.0.0.1:${status?.mcp_port ?? 55555}/dcp`
   );
   let displayHost = $derived(
     baseUrl.replace(/^https?:\/\//, "")
   );
   let activeEpLabel = $derived(
-    selectedEp === "global" ? displayHost : `/mcp/d/${selectedEp}`
+    selectedEp === "global" ? displayHost : `/dcp/d/${selectedEp}`
   );
   let activeFullUrl = $derived(
     selectedEp === "global" ? baseUrl : `${baseUrl}/d/${selectedEp}`
@@ -312,7 +312,7 @@
               onclick={() => { selectedEp = name; activeTab = "endpoints"; }}
             >
               <span class="ep-dot"></span>
-              <span class="ep-text">/mcp/d/{name}</span>
+              <span class="ep-text">/dcp/d/{name}</span>
             </button>
           {/each}
         </div>
@@ -678,7 +678,7 @@
         <input placeholder="slug (e.g. myapp)" bind:value={slug} />
         <input placeholder="folder path (e.g. D:\Project\MyApp)" bind:value={routePath} />
         <label class="check-label"><input type="checkbox" bind:checked={readOnly} /> read-only</label>
-        <button class="btn-primary" type="submit">Add /mcp/d/:slug</button>
+        <button class="btn-primary" type="submit">Add /dcp/d/:slug</button>
       </form>
     </div>
   </div>

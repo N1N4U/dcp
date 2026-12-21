@@ -1,3 +1,5 @@
+mod extra;
+
 use anyhow::{anyhow, Result};
 use dcp_core::{
     classify_command, is_protected_delete, is_sensitive_path, redact_secrets, truncate_utf8,
@@ -156,6 +158,72 @@ pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
         tool_def("get_project_context", "Load persisted cross-agent project notes.", json!({ "type": "object", "properties": {} })),
         tool_def("update_project_context", "Update persisted cross-agent project notes.", json!({
             "type": "object", "properties": { "notes": { "type": "string" } }, "required": ["notes"]
+        })),
+        // Background Processes & Dev Servers
+        tool_def("start_process", "Start a long-running background process (dev server, watcher, etc.).", json!({
+            "type": "object",
+            "properties": { "name": { "type": "string" }, "command": { "type": "string" }, "cwd": { "type": "string" } },
+            "required": ["name", "command"]
+        })),
+        tool_def("list_processes", "List DCP-managed background processes.", json!({ "type": "object", "properties": {} })),
+        tool_def("read_process_output", "Read stdout/stderr from a managed background process.", json!({
+            "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"]
+        })),
+        tool_def("stop_process", "Stop a managed background process.", json!({
+            "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"]
+        })),
+        tool_def("list_listening_ports", "List open listening TCP ports across the host.", json!({ "type": "object", "properties": {} })),
+        // Testing, Diagnostics & Toolchains
+        tool_def("detect_toolchains", "Detect installed runtimes and CLIs (node, npm, pnpm, bun, rust, go, python, git, docker, etc.).", json!({ "type": "object", "properties": {} })),
+        tool_def("run_tests", "Auto-detect project type (Cargo/npm/pnpm/bun/go/pytest) and run tests.", json!({
+            "type": "object", "properties": { "cwd": { "type": "string" } }
+        })),
+        tool_def("run_diagnostics", "Auto-detect project type and run checks (cargo check, tsc --noEmit, go vet, ruff).", json!({
+            "type": "object", "properties": { "cwd": { "type": "string" } }
+        })),
+        // Binary, Transfers & Archives
+        tool_def("read_file_binary_b64", "Read a small binary file as base64 (max 2 MiB).", json!({
+            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
+        })),
+        tool_def("download_file", "Download a URL directly to disk on the host.", json!({
+            "type": "object", "properties": { "url": { "type": "string" }, "dest": { "type": "string" } }, "required": ["url", "dest"]
+        })),
+        tool_def("archive_create", "Create a .zip or .tar.gz archive from a file or folder.", json!({
+            "type": "object", "properties": { "source": { "type": "string" }, "output": { "type": "string" } }, "required": ["source", "output"]
+        })),
+        tool_def("archive_extract", "Extract a .zip, .tar, or .tar.gz archive.", json!({
+            "type": "object", "properties": { "archive": { "type": "string" }, "dest": { "type": "string", "default": "." } }, "required": ["archive"]
+        })),
+        // Desktop, Browser & OS Control
+        tool_def("open_path_or_url", "Open a website URL, file, or app in the default browser / OS handler.", json!({
+            "type": "object", "properties": { "target": { "type": "string" } }, "required": ["target"]
+        })),
+        tool_def("get_clipboard", "Read text from the OS clipboard.", json!({ "type": "object", "properties": {} })),
+        tool_def("set_clipboard", "Write text to the OS clipboard.", json!({
+            "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"]
+        })),
+        tool_def("send_notification", "Show a native OS desktop notification.", json!({
+            "type": "object", "properties": { "title": { "type": "string", "default": "DCP" }, "message": { "type": "string" } }, "required": ["message"]
+        })),
+        tool_def("take_screenshot", "Capture the host screen to PNG (optional base64 return for UI inspection).", json!({
+            "type": "object", "properties": { "include_base64": { "type": "boolean", "default": false } }
+        })),
+        tool_def("mouse_action", "Move or click the mouse cursor on Windows desktop (move, click, right_click, double_click).", json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["move", "click", "right_click", "double_click"] },
+                "x": { "type": "integer" },
+                "y": { "type": "integer" }
+            },
+            "required": ["action", "x", "y"]
+        })),
+        tool_def("service_status", "Inspect a systemd, OpenRC, or Windows service status.", json!({
+            "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"]
+        })),
+        // Self-Management
+        tool_def("bridge_status", "Inspect DCP runtime metadata, route scope, and policy mode.", json!({ "type": "object", "properties": {} })),
+        tool_def("bridge_logs", "Read recent DCP audit log entries.", json!({
+            "type": "object", "properties": { "limit": { "type": "integer", "default": 30 } }
         })),
     ];
 
@@ -645,6 +713,32 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
             tokio::fs::write(&p, notes).await?;
             "Project context saved.".to_string()
         }
+        // Background Processes & Ports
+        "start_process" => { ensure_writable(ctx)?; extra::start_process(ctx, args).await? }
+        "list_processes" => extra::list_processes().await?,
+        "read_process_output" => extra::read_process_output(ctx, args).await?,
+        "stop_process" => { ensure_writable(ctx)?; extra::stop_process(args).await? }
+        "list_listening_ports" => extra::list_listening_ports().await?,
+        // Testing, Diagnostics & Toolchains
+        "detect_toolchains" => extra::detect_toolchains().await?,
+        "run_tests" => { ensure_writable(ctx)?; extra::run_project_cmd(ctx, args, "tests").await? }
+        "run_diagnostics" => extra::run_project_cmd(ctx, args, "diagnostics").await?,
+        // Binary, Transfers & Archives
+        "read_file_binary_b64" => extra::read_file_binary_b64(ctx, args).await?,
+        "download_file" => { ensure_writable(ctx)?; extra::download_file(ctx, args).await? }
+        "archive_create" => { ensure_writable(ctx)?; extra::archive_create(ctx, args).await? }
+        "archive_extract" => { ensure_writable(ctx)?; extra::archive_extract(ctx, args).await? }
+        // Desktop, Browser & OS Control
+        "open_path_or_url" => { ensure_writable(ctx)?; extra::open_path_or_url(args).await? }
+        "get_clipboard" => extra::get_clipboard().await?,
+        "set_clipboard" => { ensure_writable(ctx)?; extra::set_clipboard(args).await? }
+        "send_notification" => extra::send_notification(args).await?,
+        "take_screenshot" => extra::take_screenshot(ctx, args).await?,
+        "mouse_action" => { ensure_writable(ctx)?; extra::mouse_action(args).await? }
+        "service_status" => extra::service_status(args).await?,
+        // Self-Management
+        "bridge_status" => extra::bridge_status(ctx).await?,
+        "bridge_logs" => extra::bridge_logs(ctx, args).await?,
         _ => return Err(anyhow!("unknown tool: {name}")),
     };
 

@@ -20,6 +20,16 @@ use uuid::Uuid;
 pub fn build_mcp_router(state: Arc<AppState>, expose_ui: bool) -> Router {
     let mut router = Router::new()
         .route("/health", get(health))
+        .route("/dcp", post(mcp_root_post).get(mcp_get).delete(mcp_delete))
+        .route(
+            "/dcp/d/{slug}",
+            post(mcp_route_post).get(mcp_get).delete(mcp_delete),
+        )
+        .route(
+            "/dcp/p/{profile}",
+            post(mcp_profile_post).get(mcp_get).delete(mcp_delete),
+        )
+        // Backwards-compatible aliases
         .route("/mcp", post(mcp_root_post).get(mcp_get).delete(mcp_delete))
         .route(
             "/mcp/d/{slug}",
@@ -32,6 +42,18 @@ pub fn build_mcp_router(state: Arc<AppState>, expose_ui: bool) -> Router {
         .route(
             "/.well-known/oauth-protected-resource",
             get(oauth_protected_root),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/dcp",
+            get(oauth_protected_root),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/dcp/d/{slug}",
+            get(oauth_protected_slug),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/dcp/p/{profile}",
+            get(oauth_protected_profile),
         )
         .route(
             "/.well-known/oauth-protected-resource/mcp",
@@ -331,7 +353,7 @@ async fn mcp_delete(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
 async fn oauth_protected_root(headers: HeaderMap) -> impl IntoResponse {
     let origin = request_origin(&headers);
     Json(json!({
-        "resource": format!("{origin}/mcp"),
+        "resource": format!("{origin}/dcp"),
         "authorization_servers": [origin],
         "bearer_methods_supported": ["header", "query"],
         "scopes_supported": ["mcp:tools"],
@@ -341,7 +363,7 @@ async fn oauth_protected_root(headers: HeaderMap) -> impl IntoResponse {
 async fn oauth_protected_slug(headers: HeaderMap, Path(slug): Path<String>) -> impl IntoResponse {
     let origin = request_origin(&headers);
     Json(json!({
-        "resource": format!("{origin}/mcp/d/{slug}"),
+        "resource": format!("{origin}/dcp/d/{slug}"),
         "authorization_servers": [origin],
         "bearer_methods_supported": ["header", "query"],
         "scopes_supported": [format!("d/{slug}"), "mcp:tools"],
@@ -354,7 +376,7 @@ async fn oauth_protected_profile(
 ) -> impl IntoResponse {
     let origin = request_origin(&headers);
     Json(json!({
-        "resource": format!("{origin}/mcp/p/{profile}"),
+        "resource": format!("{origin}/dcp/p/{profile}"),
         "authorization_servers": [origin],
         "bearer_methods_supported": ["header", "query"],
         "scopes_supported": [format!("p/{profile}"), "mcp:tools"],
@@ -641,9 +663,9 @@ fn request_origin(headers: &HeaderMap) -> String {
 fn unauthorized(headers: &HeaderMap, route_label: &str) -> Response {
     let origin = request_origin(headers);
     let meta = if route_label == "global" {
-        format!("{origin}/.well-known/oauth-protected-resource")
+        format!("{origin}/.well-known/oauth-protected-resource/dcp")
     } else {
-        format!("{origin}/.well-known/oauth-protected-resource/mcp/{route_label}")
+        format!("{origin}/.well-known/oauth-protected-resource/dcp/{route_label}")
     };
     let mut resp = (
         StatusCode::UNAUTHORIZED,
