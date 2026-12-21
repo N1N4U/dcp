@@ -20,6 +20,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+CloseApplications=no
 OutputDir=..\dist
 OutputBaseFilename=dcp-windows-amd64-setup
 SetupIconFile=..\desktop\icons\icon.ico
@@ -106,6 +107,16 @@ begin
   else
     Result := 'local';
   end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  // Cleanly stop running DCP processes before replacing files so no popup ever appears.
+  Exec(ExpandConstant('{cmd}'), '/C taskkill /F /IM dcp.exe /IM dcp-desktop.exe /IM dcp-core.exe /IM cloudflared.exe /IM ngrok.exe >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(400);
+  Result := '';
 end;
 
 function NeedsAddPath(Param: String): Boolean;
