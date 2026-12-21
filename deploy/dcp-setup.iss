@@ -78,9 +78,9 @@ begin
     False
   );
   TunnelPage.Add('Local / LAN only (no tunnel)');
-  TunnelPage.Add('Cloudflare Quick Tunnel (trycloudflare.com — temp URL)');
-  TunnelPage.Add('Cloudflare Named Tunnel (cloudflared — permanent custom domain)');
   TunnelPage.Add('ngrok (optional static domain)');
+  TunnelPage.Add('trycloudflare (Cloudflare Quick Tunnel — temp URL)');
+  TunnelPage.Add('Cloudflared (permanent custom domain)');
   TunnelPage.SelectedValueIndex := 0;
 end;
 
@@ -97,9 +97,9 @@ end;
 function GetTunnelMode(Param: String): String;
 begin
   case TunnelPage.SelectedValueIndex of
-    1: Result := 'cloudflare-quick';
-    2: Result := 'cloudflare-named';
-    3: Result := 'ngrok';
+    1: Result := 'ngrok';
+    2: Result := 'cloudflare-quick';
+    3: Result := 'cloudflare-named';
   else
     Result := 'local';
   end;
