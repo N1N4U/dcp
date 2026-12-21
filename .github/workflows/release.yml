@@ -144,7 +144,10 @@ jobs:
           path: dist/dcp-linux-musl-amd64.tar.gz
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # DEV PHASE: publish a rolling `dev` release on every push to `main`.
+    # When dev phase is complete, switch back to versioned tags:
+    #   if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: [build-windows, build-linux-glibc, build-linux-musl]
     runs-on: ubuntu-latest
     permissions:
@@ -156,15 +159,27 @@ jobs:
           merge-multiple: true
       - name: Generate latest.json and SHA256SUMS
         env:
-          TAG: ${{ github.ref_name }}
+          REF_NAME: ${{ github.ref_name }}
+          SHORT_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
         run: |
+          if [[ "$REF_NAME" == v* ]]; then
+            TAG="$REF_NAME"
+            VERSION="${REF_NAME#v}"
+          else
+            TAG="dev"
+            VERSION="0.1.0-dev+${SHORT_SHA::7}"
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "RELEASE_NAME=DCP $VERSION" >> "$GITHUB_ENV"
+
           sha256sum dcp-* > SHA256SUMS.txt
-          python3 - <<'PY'
+          TAG="$TAG" VERSION="$VERSION" python3 - <<'PY'
           import hashlib, json, os
           from datetime import datetime, timezone
 
           tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
           repo = os.environ["REPO"]
           base = f"https://github.com/{repo}/releases/download/{tag}"
 
@@ -174,10 +189,10 @@ jobs:
               return {"url": f"{base}/{filename}", "sha256": digest}
 
           manifest = {
-              "version": tag.lstrip("v"),
+              "version": version,
               "tag": tag,
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "notes": f"Release {tag}",
+              "notes": f"Rolling build {version}",
               "platforms": {
                   "windows-x86_64-setup": entry("dcp-windows-amd64-setup.exe"),
                   "windows-x86_64-portable": entry("dcp-windows-amd64-portable.zip"),
@@ -191,6 +206,9 @@ jobs:
           PY
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_NAME }}
+          make_latest: "true"
           files: |
             dcp-windows-amd64-setup.exe
             dcp-windows-amd64-portable.zip
