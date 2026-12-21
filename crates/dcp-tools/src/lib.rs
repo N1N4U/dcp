@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use sysinfo::{Disks, System};
+use sysinfo::{Disks, Pid, System};
 use tokio::process::Command;
 
 const MAX_READ_BYTES: usize = 256 * 1024;
@@ -27,86 +27,135 @@ pub struct ToolContext {
 
 pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
     let all = vec![
+        // Files & Directories
         tool_def("read_file", "Read a file (absolute or relative to route root).", json!({
-            "type": "object",
-            "properties": { "path": { "type": "string" } },
-            "required": ["path"]
+            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
         })),
         tool_def("list_directory", "List entries inside a directory.", json!({
-            "type": "object",
-            "properties": { "path": { "type": "string", "default": "." } }
+            "type": "object", "properties": { "path": { "type": "string", "default": "." } }
         })),
-        tool_def("write_file", "Overwrite a file with new content.", json!({
-            "type": "object",
-            "properties": { "path": { "type": "string" }, "content": { "type": "string" } },
-            "required": ["path", "content"]
+        tool_def("file_stat", "Get file or directory metadata (size, type, readonly).", json!({
+            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
         })),
-        tool_def("edit_file", "Replace an exact text match inside an existing file.", json!({
+        tool_def("write_file", "Overwrite a file with new content (saves undo snapshot).", json!({
+            "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path", "content"]
+        })),
+        tool_def("edit_file", "Replace an exact text match inside a file (saves undo snapshot).", json!({
             "type": "object",
-            "properties": {
-                "path": { "type": "string" },
-                "target": { "type": "string" },
-                "replacement": { "type": "string" }
-            },
+            "properties": { "path": { "type": "string" }, "target": { "type": "string" }, "replacement": { "type": "string" } },
             "required": ["path", "target", "replacement"]
         })),
-        tool_def("create_file", "Create a new file (creates parent directories).", json!({
-            "type": "object",
-            "properties": { "path": { "type": "string" }, "content": { "type": "string" } },
-            "required": ["path", "content"]
-        })),
-        tool_def("delete_file", "Delete a file.", json!({
-            "type": "object",
-            "properties": { "path": { "type": "string" } },
-            "required": ["path"]
-        })),
-        tool_def("create_directory", "Create a directory recursively.", json!({
-            "type": "object",
-            "properties": { "path": { "type": "string" } },
-            "required": ["path"]
-        })),
-        tool_def("glob_files", "Find files matching a glob pattern.", json!({
-            "type": "object",
-            "properties": { "pattern": { "type": "string" }, "path": { "type": "string", "default": "." } },
-            "required": ["pattern"]
-        })),
-        tool_def("search_file", "Search text across files under a directory.", json!({
-            "type": "object",
-            "properties": { "query": { "type": "string" }, "path": { "type": "string", "default": "." } },
-            "required": ["query"]
-        })),
-        tool_def("git_status", "Show git status summary.", json!({ "type": "object", "properties": {} })),
-        tool_def("git_branch", "Show current git branch and upstream.", json!({ "type": "object", "properties": {} })),
-        tool_def("git_diff", "Show git diff (bounded).", json!({ "type": "object", "properties": {} })),
-        tool_def("git_log", "Show recent git commits.", json!({
-            "type": "object",
-            "properties": { "limit": { "type": "integer", "default": 20 } }
-        })),
-        tool_def("run_command", "Execute a shell command in the route base directory.", json!({
+        tool_def("apply_patch", "Apply search/replace edits across one or more files.", json!({
             "type": "object",
             "properties": {
+                "edits": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "target": { "type": "string" },
+                            "replacement": { "type": "string" }
+                        },
+                        "required": ["path", "target", "replacement"]
+                    }
+                }
+            },
+            "required": ["edits"]
+        })),
+        tool_def("undo_edit", "Revert the most recent DCP edit to a file.", json!({
+            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
+        })),
+        tool_def("create_file", "Create a new file (creates parent directories).", json!({
+            "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path", "content"]
+        })),
+        tool_def("delete_file", "Delete a file.", json!({
+            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
+        })),
+        tool_def("create_directory", "Create a directory recursively.", json!({
+            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
+        })),
+        tool_def("delete_directory", "Delete a directory recursively.", json!({
+            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
+        })),
+        tool_def("move_path", "Move or rename a file or directory.", json!({
+            "type": "object", "properties": { "from": { "type": "string" }, "to": { "type": "string" } }, "required": ["from", "to"]
+        })),
+        tool_def("copy_path", "Copy a file.", json!({
+            "type": "object", "properties": { "from": { "type": "string" }, "to": { "type": "string" } }, "required": ["from", "to"]
+        })),
+        tool_def("glob_files", "Find files matching a glob pattern.", json!({
+            "type": "object", "properties": { "pattern": { "type": "string" }, "path": { "type": "string", "default": "." } }, "required": ["pattern"]
+        })),
+        tool_def("search_file", "Search text across files under a directory.", json!({
+            "type": "object", "properties": { "query": { "type": "string" }, "path": { "type": "string", "default": "." } }, "required": ["query"]
+        })),
+        tool_def("tail_log", "Read the last N lines of a file efficiently.", json!({
+            "type": "object", "properties": { "path": { "type": "string" }, "lines": { "type": "integer", "default": 100 } }, "required": ["path"]
+        })),
+        tool_def("disk_usage", "Calculate total size of a directory.", json!({
+            "type": "object", "properties": { "path": { "type": "string", "default": "." } }
+        })),
+        // Git
+        tool_def("git_status", "Show git status summary.", json!({ "type": "object", "properties": {} })),
+        tool_def("git_branch", "Show current git branch and upstream.", json!({ "type": "object", "properties": {} })),
+        tool_def("git_diff", "Show unstaged git diff.", json!({ "type": "object", "properties": {} })),
+        tool_def("git_staged_diff", "Show staged git diff.", json!({ "type": "object", "properties": {} })),
+        tool_def("git_show", "Show a commit (default HEAD).", json!({
+            "type": "object", "properties": { "rev": { "type": "string", "default": "HEAD" } }
+        })),
+        tool_def("git_log", "Show recent git commits.", json!({
+            "type": "object", "properties": { "limit": { "type": "integer", "default": 20 } }
+        })),
+        tool_def("git_add", "Stage files for commit.", json!({
+            "type": "object", "properties": { "pathspec": { "type": "string", "default": "." } }
+        })),
+        tool_def("git_commit", "Create a git commit.", json!({
+            "type": "object", "properties": { "message": { "type": "string" } }, "required": ["message"]
+        })),
+        tool_def("git_checkout", "Switch or create a git branch.", json!({
+            "type": "object", "properties": { "branch": { "type": "string" }, "create": { "type": "boolean", "default": false } }, "required": ["branch"]
+        })),
+        tool_def("git_pull", "Pull from git remote.", json!({ "type": "object", "properties": {} })),
+        tool_def("git_push", "Push to git remote.", json!({ "type": "object", "properties": {} })),
+        // Shells & Execution
+        tool_def("run_command", "Execute a command in the default OS shell.", json!({
+            "type": "object",
+            "properties": { "command": { "type": "string" }, "cwd": { "type": "string" }, "timeout_secs": { "type": "integer" } },
+            "required": ["command"]
+        })),
+        tool_def("run_shell", "Execute a command in an explicit shell (powershell, pwsh, cmd, bash, sh).", json!({
+            "type": "object",
+            "properties": {
+                "shell": { "type": "string", "enum": ["powershell", "pwsh", "cmd", "bash", "sh"] },
                 "command": { "type": "string" },
                 "cwd": { "type": "string" },
                 "timeout_secs": { "type": "integer" }
             },
-            "required": ["command"]
+            "required": ["shell", "command"]
         })),
-        tool_def("list_drives", "List drives/partitions/mount points with free/total space.", json!({
-            "type": "object", "properties": {}
+        // System & Local HTTP
+        tool_def("list_drives", "List drives/partitions/mount points with free/total space.", json!({ "type": "object", "properties": {} })),
+        tool_def("get_system_stats", "CPU, RAM, hostname, OS, and uptime overview.", json!({ "type": "object", "properties": {} })),
+        tool_def("list_os_processes", "List running OS processes (PID, name, memory MB).", json!({
+            "type": "object", "properties": { "filter": { "type": "string" }, "limit": { "type": "integer", "default": 50 } }
         })),
-        tool_def("get_system_stats", "CPU, RAM, hostname, OS, and uptime overview.", json!({
-            "type": "object", "properties": {}
+        tool_def("kill_os_process", "Terminate an OS process by PID.", json!({
+            "type": "object", "properties": { "pid": { "type": "integer" } }, "required": ["pid"]
         })),
-        tool_def("get_environment", "Safe runtime/OS metadata (no secret env values).", json!({
-            "type": "object", "properties": {}
-        })),
-        tool_def("get_project_context", "Load persisted cross-agent project notes.", json!({
-            "type": "object", "properties": {}
-        })),
-        tool_def("update_project_context", "Update persisted cross-agent project notes.", json!({
+        tool_def("http_request", "Make an HTTP request to localhost / 127.0.0.1 only.", json!({
             "type": "object",
-            "properties": { "notes": { "type": "string" } },
-            "required": ["notes"]
+            "properties": {
+                "url": { "type": "string" },
+                "method": { "type": "string", "default": "GET" },
+                "body": { "type": "string" }
+            },
+            "required": ["url"]
+        })),
+        tool_def("get_environment", "Safe runtime/OS metadata (no secret env values).", json!({ "type": "object", "properties": {} })),
+        tool_def("get_project_context", "Load persisted cross-agent project notes.", json!({ "type": "object", "properties": {} })),
+        tool_def("update_project_context", "Update persisted cross-agent project notes.", json!({
+            "type": "object", "properties": { "notes": { "type": "string" } }, "required": ["notes"]
         })),
     ];
 
@@ -121,10 +170,22 @@ pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
                     name,
                     "write_file"
                         | "edit_file"
+                        | "apply_patch"
+                        | "undo_edit"
                         | "create_file"
                         | "delete_file"
                         | "create_directory"
+                        | "delete_directory"
+                        | "move_path"
+                        | "copy_path"
+                        | "git_add"
+                        | "git_commit"
+                        | "git_checkout"
+                        | "git_pull"
+                        | "git_push"
                         | "run_command"
+                        | "run_shell"
+                        | "kill_os_process"
                         | "update_project_context"
                 )
             {
@@ -171,12 +232,25 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
             }
             serde_json::to_string_pretty(&entries)?
         }
+        "file_stat" => {
+            let p = req_str(args, "path")?;
+            let abs = ctx.scope.resolve(p)?;
+            let meta = tokio::fs::metadata(&abs).await?;
+            serde_json::to_string_pretty(&json!({
+                "path": abs.display().to_string(),
+                "is_dir": meta.is_dir(),
+                "is_file": meta.is_file(),
+                "size": meta.len(),
+                "readonly": meta.permissions().readonly(),
+            }))?
+        }
         "write_file" => {
             ensure_writable(ctx)?;
             let p = req_str(args, "path")?;
             let content = req_str(args, "content")?;
             let abs = ctx.scope.resolve(p)?;
             check_sensitive(p, ctx.sensitive_mode)?;
+            save_undo(ctx, &abs).await;
             if let Some(parent) = abs.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
@@ -194,9 +268,47 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
             if !raw.contains(target) {
                 return Err(anyhow!("target text not found in {p}"));
             }
+            save_undo(ctx, &abs).await;
             let updated = raw.replacen(target, replacement, 1);
             tokio::fs::write(&abs, &updated).await?;
             format!("Updated {}", abs.display())
+        }
+        "apply_patch" => {
+            ensure_writable(ctx)?;
+            let edits = args
+                .get("edits")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| anyhow!("missing 'edits' array"))?;
+            let mut applied = 0usize;
+            for ed in edits {
+                let p = req_str(ed, "path")?;
+                let target = req_str(ed, "target")?;
+                let replacement = req_str(ed, "replacement")?;
+                let abs = ctx.scope.resolve(p)?;
+                check_sensitive(p, ctx.sensitive_mode)?;
+                let raw = tokio::fs::read_to_string(&abs).await?;
+                if !raw.contains(target) {
+                    return Err(anyhow!("target text not found in {p}"));
+                }
+                save_undo(ctx, &abs).await;
+                let updated = raw.replacen(target, replacement, 1);
+                tokio::fs::write(&abs, &updated).await?;
+                applied += 1;
+            }
+            format!("Applied {applied} patch edit(s).")
+        }
+        "undo_edit" => {
+            ensure_writable(ctx)?;
+            let p = req_str(args, "path")?;
+            let abs = ctx.scope.resolve(p)?;
+            let snap = undo_path(ctx, &abs);
+            if !snap.exists() {
+                return Err(anyhow!("no undo snapshot found for {p}"));
+            }
+            let prev = tokio::fs::read(&snap).await?;
+            tokio::fs::write(&abs, &prev).await?;
+            let _ = tokio::fs::remove_file(&snap).await;
+            format!("Reverted {}", abs.display())
         }
         "create_file" => {
             ensure_writable(ctx)?;
@@ -228,6 +340,36 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
             let abs = ctx.scope.resolve(p)?;
             tokio::fs::create_dir_all(&abs).await?;
             format!("Created directory {}", abs.display())
+        }
+        "delete_directory" => {
+            ensure_writable(ctx)?;
+            let p = req_str(args, "path")?;
+            if is_protected_delete(p, ctx.sensitive_mode) {
+                return Err(anyhow!("protected directory cannot be deleted in strict mode: {p}"));
+            }
+            let abs = ctx.scope.resolve(p)?;
+            tokio::fs::remove_dir_all(&abs).await?;
+            format!("Deleted directory {}", abs.display())
+        }
+        "move_path" => {
+            ensure_writable(ctx)?;
+            let from = ctx.scope.resolve(req_str(args, "from")?)?;
+            let to = ctx.scope.resolve(req_str(args, "to")?)?;
+            if let Some(parent) = to.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            tokio::fs::rename(&from, &to).await?;
+            format!("Moved {} -> {}", from.display(), to.display())
+        }
+        "copy_path" => {
+            ensure_writable(ctx)?;
+            let from = ctx.scope.resolve(req_str(args, "from")?)?;
+            let to = ctx.scope.resolve(req_str(args, "to")?)?;
+            if let Some(parent) = to.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            let n = tokio::fs::copy(&from, &to).await?;
+            format!("Copied {n} bytes -> {}", to.display())
         }
         "glob_files" => {
             let pattern = req_str(args, "pattern")?;
@@ -289,19 +431,78 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
             }
             matches.join("\n")
         }
+        "tail_log" => {
+            let p = req_str(args, "path")?;
+            let n = args.get("lines").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
+            let abs = ctx.scope.resolve(p)?;
+            check_sensitive(p, ctx.sensitive_mode)?;
+            let raw = tokio::fs::read_to_string(&abs).await?;
+            let lines: Vec<&str> = raw.lines().collect();
+            let start = lines.len().saturating_sub(n.min(2000));
+            let joined = lines[start..].join("\n");
+            if ctx.sensitive_mode == SensitiveMode::Strict {
+                redact_secrets(&joined)
+            } else {
+                joined
+            }
+        }
+        "disk_usage" => {
+            let p = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let base = ctx.scope.resolve(p)?;
+            let mut total: u64 = 0;
+            let mut files: u64 = 0;
+            for entry in WalkBuilder::new(&base).hidden(false).build().flatten() {
+                if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    total += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    files += 1;
+                }
+            }
+            serde_json::to_string_pretty(&json!({
+                "path": base.display().to_string(),
+                "files": files,
+                "total_bytes": total,
+                "total_mb": (total as f64) / (1024.0 * 1024.0),
+            }))?
+        }
+        // Git
         "git_status" => run_shell_in(ctx.scope.base_dir(), "git status -sb", 20, ctx.sensitive_mode).await?,
         "git_branch" => run_shell_in(ctx.scope.base_dir(), "git branch -vv", 20, ctx.sensitive_mode).await?,
         "git_diff" => run_shell_in(ctx.scope.base_dir(), "git diff", 30, ctx.sensitive_mode).await?,
+        "git_staged_diff" => run_shell_in(ctx.scope.base_dir(), "git diff --staged", 30, ctx.sensitive_mode).await?,
+        "git_show" => {
+            let rev = args.get("rev").and_then(|v| v.as_str()).unwrap_or("HEAD");
+            run_shell_in(ctx.scope.base_dir(), &format!("git show --stat {rev}"), 20, ctx.sensitive_mode).await?
+        }
         "git_log" => {
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).min(100);
-            run_shell_in(
-                ctx.scope.base_dir(),
-                &format!("git log --oneline -n {limit}"),
-                20,
-                ctx.sensitive_mode,
-            )
-            .await?
+            run_shell_in(ctx.scope.base_dir(), &format!("git log --oneline -n {limit}"), 20, ctx.sensitive_mode).await?
         }
+        "git_add" => {
+            ensure_writable(ctx)?;
+            let ps = args.get("pathspec").and_then(|v| v.as_str()).unwrap_or(".");
+            run_shell_in(ctx.scope.base_dir(), &format!("git add -- {ps}"), 20, ctx.sensitive_mode).await?
+        }
+        "git_commit" => {
+            ensure_writable(ctx)?;
+            let msg = req_str(args, "message")?.replace('"', "'");
+            run_shell_in(ctx.scope.base_dir(), &format!("git commit -m \"{msg}\""), 30, ctx.sensitive_mode).await?
+        }
+        "git_checkout" => {
+            ensure_writable(ctx)?;
+            let branch = req_str(args, "branch")?;
+            let create = args.get("create").and_then(|v| v.as_bool()).unwrap_or(false);
+            let flag = if create { "-b " } else { "" };
+            run_shell_in(ctx.scope.base_dir(), &format!("git checkout {flag}{branch}"), 20, ctx.sensitive_mode).await?
+        }
+        "git_pull" => {
+            ensure_writable(ctx)?;
+            run_shell_in(ctx.scope.base_dir(), "git pull", 60, ctx.sensitive_mode).await?
+        }
+        "git_push" => {
+            ensure_writable(ctx)?;
+            run_shell_in(ctx.scope.base_dir(), "git push", 60, ctx.sensitive_mode).await?
+        }
+        // Execution & Explicit Shells
         "run_command" => {
             ensure_writable(ctx)?;
             let cmd = req_str(args, "command")?;
@@ -314,26 +515,37 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
             } else {
                 ctx.scope.base_dir().to_path_buf()
             };
-            let timeout = args
-                .get("timeout_secs")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(DEFAULT_CMD_TIMEOUT_SECS)
-                .min(600);
+            let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_CMD_TIMEOUT_SECS).min(600);
             run_shell_in(&cwd, cmd, timeout, ctx.sensitive_mode).await?
         }
+        "run_shell" => {
+            ensure_writable(ctx)?;
+            let shell = req_str(args, "shell")?;
+            let cmd = req_str(args, "command")?;
+            let check = classify_command(cmd, ctx.sensitive_mode);
+            if check.risk == CommandRisk::Block {
+                return Err(anyhow!(check.reason.unwrap_or_else(|| "command blocked".into())));
+            }
+            let cwd = if let Some(c) = args.get("cwd").and_then(|v| v.as_str()) {
+                ctx.scope.resolve(c)?
+            } else {
+                ctx.scope.base_dir().to_path_buf()
+            };
+            let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_CMD_TIMEOUT_SECS).min(600);
+            run_explicit_shell(&cwd, shell, cmd, timeout, ctx.sensitive_mode).await?
+        }
+        // System & Local HTTP
         "list_drives" => {
             let disks = Disks::new_with_refreshed_list();
             let list: Vec<Value> = disks
                 .iter()
-                .map(|d| {
-                    json!({
-                        "mount": d.mount_point().display().to_string(),
-                        "name": d.name().to_string_lossy(),
-                        "fs": d.file_system().to_string_lossy(),
-                        "total_bytes": d.total_space(),
-                        "available_bytes": d.available_space(),
-                    })
-                })
+                .map(|d| json!({
+                    "mount": d.mount_point().display().to_string(),
+                    "name": d.name().to_string_lossy(),
+                    "fs": d.file_system().to_string_lossy(),
+                    "total_bytes": d.total_space(),
+                    "available_bytes": d.available_space(),
+                }))
                 .collect();
             serde_json::to_string_pretty(&list)?
         }
@@ -350,9 +562,70 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
                 "cpu_count": sys.cpus().len(),
             }))?
         }
+        "list_os_processes" => {
+            let filter = args.get("filter").and_then(|v| v.as_str()).map(|s| s.to_lowercase());
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+            let mut sys = System::new_all();
+            sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            let mut list: Vec<Value> = sys
+                .processes()
+                .values()
+                .filter(|p| match &filter {
+                    Some(f) => p.name().to_string_lossy().to_lowercase().contains(f),
+                    None => true,
+                })
+                .take(limit)
+                .map(|p| json!({
+                    "pid": p.pid().as_u32(),
+                    "name": p.name().to_string_lossy(),
+                    "mem_mb": ((p.memory() as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0,
+                }))
+                .collect();
+            list.sort_by(|a, b| {
+                b["mem_mb"].as_f64().unwrap_or(0.0).partial_cmp(&a["mem_mb"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            serde_json::to_string_pretty(&list)?
+        }
+        "kill_os_process" => {
+            ensure_writable(ctx)?;
+            let pid_u32 = args.get("pid").and_then(|v| v.as_u64()).ok_or_else(|| anyhow!("missing integer 'pid'"))? as u32;
+            let mut sys = System::new_all();
+            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[Pid::from_u32(pid_u32)]), true);
+            let proc = sys.process(Pid::from_u32(pid_u32)).ok_or_else(|| anyhow!("process {pid_u32} not found"))?;
+            let killed = proc.kill();
+            format!("kill pid={pid_u32} ok={killed}")
+        }
+        "http_request" => {
+            let url = req_str(args, "url")?;
+            let lower = url.to_lowercase();
+            if !(lower.starts_with("http://127.0.0.1")
+                || lower.starts_with("http://localhost")
+                || lower.starts_with("https://127.0.0.1")
+                || lower.starts_with("https://localhost"))
+            {
+                return Err(anyhow!("http_request is restricted to localhost / 127.0.0.1"));
+            }
+            let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_uppercase();
+            let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
+            let mut req = match method.as_str() {
+                "POST" => client.post(url),
+                "PUT" => client.put(url),
+                "DELETE" => client.delete(url),
+                _ => client.get(url),
+            };
+            if let Some(body) = args.get("body").and_then(|v| v.as_str()) {
+                req = req.body(body.to_string());
+            }
+            let resp = req.send().await?;
+            let status = resp.status();
+            let body = resp.text().await?;
+            let (bounded, _) = truncate_utf8(&body, MAX_READ_BYTES);
+            format!("HTTP {status}\n{bounded}")
+        }
         "get_environment" => serde_json::to_string_pretty(&json!({
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
+            "hostname": System::host_name(),
             "base_dir": ctx.scope.base_dir().display().to_string(),
             "scope": ctx.scope.slug().unwrap_or("global"),
             "sensitive_mode": ctx.sensitive_mode,
@@ -375,17 +648,30 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
         _ => return Err(anyhow!("unknown tool: {name}")),
     };
 
-    Ok(json!({
-        "content": [{ "type": "text", "text": text }]
-    }))
+    Ok(json!({ "content": [{ "type": "text", "text": text }] }))
+}
+
+fn undo_path(ctx: &ToolContext, abs: &Path) -> PathBuf {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    abs.to_string_lossy().hash(&mut h);
+    ctx.data_dir.join("undo").join(format!("{:016x}.bak", h.finish()))
+}
+
+async fn save_undo(ctx: &ToolContext, abs: &Path) {
+    if !abs.exists() {
+        return;
+    }
+    let dest = undo_path(ctx, abs);
+    if let Some(parent) = dest.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    let _ = tokio::fs::copy(abs, dest).await;
 }
 
 fn tool_def(name: &str, description: &str, input_schema: Value) -> Value {
-    json!({
-        "name": name,
-        "description": description,
-        "inputSchema": input_schema,
-    })
+    json!({ "name": name, "description": description, "inputSchema": input_schema })
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
@@ -415,20 +701,45 @@ fn context_file_path(ctx: &ToolContext) -> PathBuf {
     ctx.data_dir.join("context").join(format!("{key}.md"))
 }
 
-async fn run_shell_in(
+async fn run_shell_in(cwd: &Path, command: &str, timeout_secs: u64, mode: SensitiveMode) -> Result<String> {
+    let shell = if cfg!(windows) { "cmd" } else { "sh" };
+    run_explicit_shell(cwd, shell, command, timeout_secs, mode).await
+}
+
+async fn run_explicit_shell(
     cwd: &Path,
+    shell: &str,
     command: &str,
     timeout_secs: u64,
     mode: SensitiveMode,
 ) -> Result<String> {
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", command]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", command]);
-        c
+    let mut cmd = match shell.to_lowercase().as_str() {
+        "powershell" => {
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+            c
+        }
+        "pwsh" => {
+            let mut c = Command::new("pwsh");
+            c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+            c
+        }
+        "cmd" => {
+            let mut c = Command::new("cmd");
+            c.args(["/C", command]);
+            c
+        }
+        "bash" => {
+            let mut c = Command::new("bash");
+            c.args(["-c", command]);
+            c
+        }
+        "sh" => {
+            let mut c = Command::new("sh");
+            c.args(["-c", command]);
+            c
+        }
+        other => return Err(anyhow!("unsupported shell: {other}")),
     };
 
     cmd.current_dir(cwd)
@@ -438,8 +749,7 @@ async fn run_shell_in(
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
-    let fut = cmd.output();
-    let out = tokio::time::timeout(Duration::from_secs(timeout_secs), fut)
+    let out = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
         .await
         .map_err(|_| anyhow!("command timed out after {timeout_secs}s"))??;
 

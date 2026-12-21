@@ -26,6 +26,7 @@ pub struct AppState {
     pub tunnel_shutdown: RwLock<Option<watch::Sender<bool>>>,
     pub sessions: RwLock<HashMap<String, SessionInfo>>,
     pub events: broadcast::Sender<String>,
+    pub sys: tokio::sync::Mutex<sysinfo::System>,
     pub started_at: DateTime<Utc>,
 }
 
@@ -42,6 +43,7 @@ impl AppState {
             tunnel_shutdown: RwLock::new(None),
             sessions: RwLock::new(HashMap::new()),
             events,
+            sys: tokio::sync::Mutex::new(sysinfo::System::new()),
             started_at: Utc::now(),
         })
     }

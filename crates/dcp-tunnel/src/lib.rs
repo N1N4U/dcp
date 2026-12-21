@@ -68,6 +68,42 @@ pub fn check_dependency(name: &str) -> DependencyStatus {
     }
 }
 
+pub async fn install_dependency(name: &str) -> anyhow::Result<String> {
+    if check_dependency(name).installed {
+        return Ok(format!("{name} is already installed."));
+    }
+    if cfg!(windows) {
+        let pkg_id = match name {
+            "cloudflared" => "Cloudflare.cloudflared",
+            "ngrok" => "Ngrok.Ngrok",
+            _ => return Err(anyhow::anyhow!("unsupported dependency: {name}")),
+        };
+        let mut cmd = AsyncCommand::new("winget");
+        cmd.args([
+            "install",
+            "--id",
+            pkg_id,
+            "--accept-source-agreements",
+            "--accept-package-agreements",
+            "--silent",
+        ]);
+        hide_console(&mut cmd);
+        let out = cmd.output().await?;
+        if out.status.success() {
+            Ok(format!("Installed {name} via winget."))
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(anyhow::anyhow!("winget install failed: {err}"))
+        }
+    } else {
+        let hint = check_dependency(name).install_hint;
+        Err(anyhow::anyhow!(
+            "Auto-install currently uses winget on Windows. On {}: {hint}",
+            std::env::consts::OS
+        ))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SupervisorParams {
     pub mode: TunnelMode,

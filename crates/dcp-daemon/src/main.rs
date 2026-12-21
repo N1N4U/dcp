@@ -1,6 +1,7 @@
 mod admin_http;
 mod mcp_http;
 mod state;
+mod updater;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -59,6 +60,12 @@ enum Commands {
     Auth {
         #[command(subcommand)]
         action: AuthCmd,
+    },
+    /// Check or download verified updates from GitHub Releases latest.json
+    Update {
+        /// Download and verify SHA-256 into data_dir/updates
+        #[arg(long)]
+        download: bool,
     },
 }
 
@@ -229,6 +236,26 @@ async fn main() -> Result<()> {
                     cfg.save(&config_path)?;
                     println!("Password updated (Argon2id hashed in encrypted vault).");
                 }
+            }
+        }
+        Commands::Update { download } => {
+            let check = updater::check_for_update().await?;
+            println!("Current : {}", check.current_version);
+            println!("Latest  : {} ({})", check.latest_version, check.tag);
+            println!("Platform: {}", check.platform_key);
+            if let Some(asset) = &check.asset {
+                println!("URL     : {}", asset.url);
+                println!("SHA-256 : {}", asset.sha256);
+                if download {
+                    let filename = asset.url.rsplit('/').next().unwrap_or("dcp-update.bin");
+                    let dest = cfg.data_dir.join("updates").join(filename);
+                    println!("Downloading & verifying...");
+                    let verified = updater::download_and_verify(asset, &dest).await?;
+                    println!("Verified SHA-256: {verified}");
+                    println!("Saved to: {}", dest.display());
+                }
+            } else {
+                println!("No release artifact found for {}", check.platform_key);
             }
         }
         Commands::Start => {

@@ -12,7 +12,7 @@ use axum::{
 use chrono::Utc;
 use dcp_auth::parse_ttl;
 use dcp_core::{RouteConfig, SensitiveMode, TunnelMode};
-use dcp_tunnel::check_dependency;
+use dcp_tunnel::{check_dependency, install_dependency};
 use futures_util::stream::Stream;
 use rust_embed::Embed;
 use serde::Deserialize;
@@ -42,7 +42,10 @@ pub fn build_admin_router(state: Arc<AppState>) -> Router {
         .route("/api/tunnel", get(api_tunnel_status))
         .route("/api/tunnel/configure", post(api_tunnel_configure))
         .route("/api/tunnel/check-deps", post(api_check_deps))
+        .route("/api/tunnel/install-dep", post(api_install_dep))
         .route("/api/tunnel/restart", post(api_restart_tunnel))
+        .route("/api/update/check", get(api_update_check))
+        .route("/api/update/download", post(api_update_download))
         .route("/api/audit", get(api_audit))
         .route("/api/events", get(api_events))
         .with_state(state)
@@ -72,12 +75,32 @@ async fn api_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let sessions: Vec<_> = state.sessions.read().await.values().cloned().collect();
     let uptime = (Utc::now() - state.started_at).num_seconds();
 
+    let (ram_mb, cpu_pct) = {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
+        let pid = Pid::from_u32(std::process::id());
+        let mut sys = state.sys.lock().await;
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_memory().with_cpu(),
+        );
+        if let Some(p) = sys.process(pid) {
+            let mb = (p.memory() as f64) / (1024.0 * 1024.0);
+            ((mb * 10.0).round() / 10.0, (p.cpu_usage() * 10.0).round() / 10.0)
+        } else {
+            (0.0, 0.0)
+        }
+    };
+
     Json(json!({
         "name": "DCP",
         "full_name": "Device Control Protocol",
         "version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
+        "hostname": sysinfo::System::host_name().unwrap_or_else(|| "this-pc".into()),
+        "ram_mb": ram_mb,
+        "cpu_pct": cpu_pct,
         "admin_port": cfg.admin_port,
         "mcp_port": cfg.mcp_port,
         "expose_ui": cfg.expose_ui,
@@ -362,6 +385,74 @@ async fn api_check_deps() -> impl IntoResponse {
         check_dependency("cloudflared"),
         check_dependency("ngrok"),
     ]))
+}
+
+#[derive(Deserialize)]
+struct InstallDepBody {
+    name: String,
+}
+
+async fn api_install_dep(Json(body): Json<InstallDepBody>) -> Response {
+    match install_dependency(&body.name).await {
+        Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_update_check() -> Response {
+    match crate::updater::check_for_update().await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_update_download(State(state): State<Arc<AppState>>) -> Response {
+    let check = match crate::updater::check_for_update().await {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let Some(asset) = check.asset else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": format!("no asset for {}", check.platform_key) })),
+        )
+            .into_response();
+    };
+    let data_dir = state.config.read().await.data_dir.clone();
+    let filename = asset
+        .url
+        .rsplit('/')
+        .next()
+        .unwrap_or("dcp-update.bin");
+    let dest = data_dir.join("updates").join(filename);
+    match crate::updater::download_and_verify(&asset, &dest).await {
+        Ok(sha256) => Json(json!({
+            "ok": true,
+            "path": dest,
+            "sha256": sha256,
+            "version": check.latest_version,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_restart_tunnel(State(state): State<Arc<AppState>>) -> impl IntoResponse {

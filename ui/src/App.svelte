@@ -1,48 +1,28 @@
 <script>
   import { onMount } from "svelte";
 
-  const VIEWS = [
-    { id: "overview", label: "Overview" },
-    { id: "tunnels", label: "Tunnels" },
-    { id: "routes", label: "Routes" },
-    { id: "keys", label: "API Keys" },
-    { id: "audit", label: "Audit Log" },
-  ];
-
-  // Exact requested order: local -> ngrok -> trycloudflare -> Cloudflared
+  // Exact tunnel order: Local -> ngrok -> trycloudflare -> Cloudflared
   const FLOWS = [
-    {
-      id: "local",
-      label: "Local / LAN",
-      badge: "offline",
-      desc: "Direct localhost or LAN access with no external tunnel.",
-      dep: null,
-    },
-    {
-      id: "ngrok",
-      label: "ngrok",
-      badge: "static optional",
-      desc: "Optional reserved static domain. Authtoken saved in vault.enc.",
-      dep: "ngrok",
-    },
-    {
-      id: "cloudflare-quick",
-      label: "trycloudflare",
-      badge: "temp HTTPS",
-      desc: "Instant free HTTPS URL with no account. Rotates on restart.",
-      dep: "cloudflared",
-    },
-    {
-      id: "cloudflare-named",
-      label: "Cloudflared",
-      badge: "permanent",
-      desc: "Permanent custom domain via Cloudflare Tunnel (auto-retry 5s).",
-      dep: "cloudflared",
-    },
+    { id: "local", short: "Local", label: "Local / LAN", badge: "offline", desc: "Direct localhost or LAN access.", dep: null },
+    { id: "ngrok", short: "ngrok", label: "ngrok", badge: "static optional", desc: "Reserved static domain; token encrypted in vault.enc.", dep: "ngrok" },
+    { id: "cloudflare-quick", short: "trycf", label: "trycloudflare", badge: "temp HTTPS", desc: "Free temporary HTTPS URL; no account required.", dep: "cloudflared" },
+    { id: "cloudflare-named", short: "Cloudflared", label: "Cloudflared", badge: "permanent", desc: "Permanent custom domain; auto-retry every 5s.", dep: "cloudflared" },
   ];
 
-  let activeTab = $state("overview");
-  let showPane = $state(true);
+  let activeTab = $state("endpoints");
+  let selectedEp = $state("global");
+  let dialog = $state(null); // null | "control" | "route" | "key"
+  let flowing = $state(false);
+  let flowTimer = null;
+
+  function triggerFlow() {
+    flowing = false;
+    clearTimeout(flowTimer);
+    requestAnimationFrame(() => {
+      flowing = true;
+      flowTimer = setTimeout(() => (flowing = false), 1800);
+    });
+  }
 
   let status = $state(null);
   let tunnelInfo = $state(null);
@@ -53,6 +33,9 @@
   let newKey = $state("");
   let notice = $state("");
   let copied = $state("");
+  let updateInfo = $state(null);
+  let updateBusy = $state(false);
+  let installMsg = $state("");
 
   let selectedMode = $state("local");
   let publicUrl = $state("");
@@ -69,18 +52,36 @@
   let keyTtl = $state("never");
 
   let activeFlow = $derived(FLOWS.find((f) => f.id === selectedMode) ?? FLOWS[0]);
-  let depForActive = $derived(
-    activeFlow.dep ? deps.find((d) => d.name === activeFlow.dep) : null
-  );
-  let mcpUrl = $derived(
+  let depForActive = $derived(activeFlow.dep ? deps.find((d) => d.name === activeFlow.dep) : null);
+  let baseUrl = $derived(
     status?.tunnel.public_url ?? `http://127.0.0.1:${status?.mcp_port ?? 55555}/mcp`
+  );
+  let displayHost = $derived(
+    baseUrl.replace(/^https?:\/\//, "")
+  );
+  let activeEpLabel = $derived(
+    selectedEp === "global" ? displayHost : `/mcp/d/${selectedEp}`
+  );
+  let activeFullUrl = $derived(
+    selectedEp === "global" ? baseUrl : `${baseUrl}/d/${selectedEp}`
+  );
+  let tunnelShortLabel = $derived(
+    FLOWS.find((f) => f.id === status?.tunnel.mode)?.label ?? (status?.tunnel.mode ?? "local")
   );
 
   function fmtUptime(secs) {
     if (!secs && secs !== 0) return "—";
     if (secs < 60) return `${secs}s`;
     if (secs < 3600) return `${Math.floor(secs / 60)}m`;
-    return `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    return `${h}h ${m}m`;
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString();
   }
 
   async function refresh() {
@@ -111,9 +112,39 @@
     deps = await fetch("/api/tunnel/check-deps", { method: "POST" }).then((r) => r.json());
   }
 
+  async function installDep(name) {
+    installMsg = `Installing ${name}...`;
+    const res = await fetch("/api/tunnel/install-dep", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    }).then((r) => r.json());
+    installMsg = res.ok ? res.message : res.error;
+    await checkDeps();
+  }
+
+  async function checkUpdate() {
+    updateBusy = true;
+    try {
+      updateInfo = await fetch("/api/update/check").then((r) => r.json());
+    } finally {
+      updateBusy = false;
+    }
+  }
+
+  async function downloadUpdate() {
+    updateBusy = true;
+    try {
+      const res = await fetch("/api/update/download", { method: "POST" }).then((r) => r.json());
+      notice = res.ok ? `Downloaded & verified: ${res.path}` : `Update error: ${res.error}`;
+    } finally {
+      updateBusy = false;
+    }
+  }
+
   async function saveTunnel(e) {
-    e.preventDefault();
-    notice = "Saving...";
+    e?.preventDefault();
+    notice = "Applying...";
     const res = await fetch("/api/tunnel/configure", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -130,7 +161,17 @@
     ngrokToken = "";
     notice = res.ok ? `Switched to ${selectedMode}.` : `Error: ${res.error}`;
     await refresh();
-    setTimeout(() => (notice = ""), 3500);
+    setTimeout(() => (notice = ""), 3000);
+  }
+
+  async function switchModeQuick(mode) {
+    selectedMode = mode;
+    await fetch("/api/tunnel/configure", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, restart: true }),
+    });
+    await refresh();
   }
 
   async function restartTunnel() {
@@ -149,11 +190,13 @@
     slug = "";
     routePath = "";
     readOnly = false;
+    dialog = null;
     await refresh();
   }
 
   async function removeRoute(target) {
     await fetch(`/api/routes/${encodeURIComponent(target)}`, { method: "DELETE" });
+    if (selectedEp === target) selectedEp = "global";
     await refresh();
   }
 
@@ -192,8 +235,19 @@
     refresh();
     checkDeps();
     const es = new EventSource("/api/events");
-    es.onmessage = () => refresh();
-    const iv = setInterval(refresh, 10000);
+    es.onmessage = (ev) => {
+      if (typeof ev.data === "string" && (ev.data.startsWith("tool:") || ev.data.startsWith("mcp_init:"))) {
+        triggerFlow();
+      }
+      refresh();
+    };
+    const iv = setInterval(async () => {
+      try {
+        status = await fetch("/api/status").then((res) => res.json());
+      } catch {
+        // ignore transient error
+      }
+    }, 1000);
     return () => {
       es.close();
       clearInterval(iv);
@@ -201,403 +255,459 @@
   });
 </script>
 
-<div class="workbench {showPane ? '' : 'pane-hidden'}">
-  <!-- Far-left narrow icon rail -->
+<div class="workbench">
+  <!-- Far-left Icon Rail -->
   <aside class="rail">
     <div class="rail-stack">
-      <button class="rail-logo" title="Toggle inspector pane" onclick={() => (showPane = !showPane)}>
+      <button class="rail-logo" title="Quick Control" onclick={() => (dialog = "control")}>
         <img src="/favicon.svg" alt="DCP" />
       </button>
 
-      {#each VIEWS as v}
-        <button
-          class="rail-btn {activeTab === v.id ? 'active' : ''}"
-          title={v.label}
-          onclick={() => (activeTab = v.id)}
-        >
-          {#if v.id === "overview"}
-            <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="14" y="14" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /></svg>
-          {:else if v.id === "tunnels"}
-            <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M3.6 9h16.8M3.6 15h16.8M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18" /></svg>
-          {:else if v.id === "routes"}
-            <svg class="ic" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
-          {:else if v.id === "keys"}
-            <svg class="ic" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4" /><path d="M10.8 12.2L20 3M17 6l3 3" /></svg>
-          {:else}
-            <svg class="ic" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></svg>
-          {/if}
-        </button>
-      {/each}
+      <button class="rail-btn {activeTab === 'endpoints' ? 'active' : ''}" title="Endpoints" onclick={() => (activeTab = "endpoints")}>
+        <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1" /><rect x="3" y="14" width="18" height="6" rx="1" /><circle cx="7" cy="7" r="1" /><circle cx="7" cy="17" r="1" /></svg>
+      </button>
+      <button class="rail-btn {activeTab === 'tunnels' ? 'active' : ''}" title="Tunnels" onclick={() => (activeTab = "tunnels")}>
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="19" r="2.5" /><circle cx="19" cy="19" r="2.5" /><path d="M12 7.5V12m0 0L6.5 17M12 12l5.5 5" /></svg>
+      </button>
+      <button class="rail-btn {activeTab === 'keys' ? 'active' : ''}" title="API Keys" onclick={() => (activeTab = "keys")}>
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4" /><path d="M10.8 12.2L20 3M17 6l3 3" /></svg>
+      </button>
+      <button class="rail-btn {activeTab === 'audit' ? 'active' : ''}" title="Audit Log" onclick={() => (activeTab = "audit")}>
+        <svg class="ic" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></svg>
+      </button>
     </div>
 
     <div class="rail-stack">
-      <button
-        class="rail-btn {activeTab === 'settings' ? 'active' : ''}"
-        title="Settings"
-        onclick={() => (activeTab = "settings")}
-      >
+      <button class="rail-btn {activeTab === 'settings' ? 'active' : ''}" title="Settings" onclick={() => (activeTab = "settings")}>
         <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z" /></svg>
       </button>
     </div>
   </aside>
 
-  <!-- Secondary inspector pane (with rectangular status card pinned bottom-left) -->
-  {#if showPane}
-    <aside class="pane">
-      <div class="pane-head">
-        <div class="pane-brand">
-          <span class="pane-title">DCP</span>
-          <span class="pane-sub">Device Control Protocol</span>
-        </div>
-        <span class="tag">{status ? `v${status.version}` : "—"}</span>
+  <!-- Left Endpoints & Policy Sidebar (Concept A) -->
+  <aside class="pane">
+    <div class="pane-head">
+      <div>
+        <div class="brand-title">DCP</div>
+        <div class="brand-sub">Device Control Protocol</div>
       </div>
+    </div>
 
-      <div class="pane-body">
-        <div>
-          <div class="pane-section-label">Active Endpoint</div>
-          <div class="endpoint-box">
-            <span class="endpoint-url">{mcpUrl}</span>
-            <div class="row">
-              <button class="btn btn-sm" onclick={() => copy(mcpUrl, "side")}>
-                {copied === "side" ? "Copied" : "Copy URL"}
-              </button>
-              <button class="btn btn-sm" onclick={restartTunnel}>Restart</button>
-            </div>
-          </div>
-        </div>
+    <div class="pane-body">
+      <div>
+        <div class="pane-label">Endpoints</div>
+        <div class="ep-list">
+          <button
+            class="ep-item {selectedEp === 'global' ? 'active' : ''}"
+            onclick={() => { selectedEp = "global"; activeTab = "endpoints"; }}
+          >
+            <span class="ep-dot"></span>
+            <span class="ep-text">{displayHost}</span>
+            {#if status?.tunnel.connected}<span class="ep-live"></span>{/if}
+          </button>
 
-        <div>
-          <div class="pane-section-label">Policy Mode</div>
-          <div class="mode-switch">
+          {#each Object.keys(routes) as name}
             <button
-              class={status?.sensitive_mode === "strict" ? "active" : ""}
-              onclick={() => updateConfig({ sensitive_mode: "strict" })}
-            >strict</button>
-            <button
-              class={status?.sensitive_mode === "idc" ? "active" : ""}
-              onclick={() => updateConfig({ sensitive_mode: "idc" })}
-            >idc</button>
-          </div>
-        </div>
-
-        <div>
-          <div class="pane-section-label">Runtime</div>
-          <div class="stat-list">
-            <div class="stat-item"><span>MCP Port</span><span>{status?.mcp_port ?? 55555}</span></div>
-            <div class="stat-item"><span>UI Port</span><span>{status?.admin_port ?? 5555}</span></div>
-            <div class="stat-item"><span>Sessions</span><span>{status?.active_sessions ?? 0}</span></div>
-            <div class="stat-item"><span>Routes</span><span>{Object.keys(routes).length}</span></div>
-            <div class="stat-item"><span>API Keys</span><span>{keys.length}</span></div>
-            <div class="stat-item"><span>Uptime</span><span>{fmtUptime(status?.uptime_secs)}</span></div>
-            <div class="stat-item"><span>Wakes</span><span>{status?.tunnel.wake_events ?? 0}</span></div>
-            <div class="stat-item"><span>Retry</span><span>{status?.retry_interval_secs ?? 5}s</span></div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Moved from top-right to bottom-left as rectangular card with slight corner radius -->
-      <div class="pane-foot">
-        <div class="status-rect {status?.tunnel.connected ? 'ok' : 'warn'}">
-          <span class="status-dot"></span>
-          <span>
-            {status ? (status.tunnel.connected ? "Connected" : "Reconnecting") : "Offline"}
-            · {status?.tunnel.mode ?? "local"}
-          </span>
-        </div>
-      </div>
-    </aside>
-  {/if}
-
-  <!-- Main stage -->
-  <main class="stage">
-    <div class="stage-inner">
-      {#if activeTab === "overview"}
-        <div class="view-head">
-          <div>
-            <h1>Overview</h1>
-            <p>{status ? `${status.os} / ${status.arch} · root ${status.default_root}` : "Connecting to local DCP daemon..."}</p>
-          </div>
-          <button class="btn-primary" onclick={() => (activeTab = "keys")}>New API Key</button>
-        </div>
-
-        <div class="block">
-          <div class="block-label">Connection Pipeline</div>
-          <div class="pipeline">
-            <div class="pipe-step">
-              <span class="pipe-k">Client</span>
-              <span class="pipe-v">Gemini / Claude / CLI</span>
-            </div>
-            <div class="pipe-step">
-              <span class="pipe-k">Tunnel</span>
-              <span class="pipe-v">{status?.tunnel.mode ?? "local"}</span>
-            </div>
-            <div class="pipe-step">
-              <span class="pipe-k">MCP + Auth</span>
-              <span class="pipe-v">127.0.0.1:{status?.mcp_port ?? 55555}</span>
-            </div>
-            <div class="pipe-step">
-              <span class="pipe-k">Vault</span>
-              <span class="pipe-v">AES-256-GCM</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="block">
-          <div class="block-label">Quick Connect</div>
-          <div class="snippet-row">
-            <div>
-              <div class="snippet-name">Gemini Web (OAuth)</div>
-              <div class="snippet-val">{mcpUrl}</div>
-            </div>
-            <button class="btn btn-sm" onclick={() => copy(mcpUrl, "gw")}>
-              {copied === "gw" ? "Copied" : "Copy"}
-            </button>
-          </div>
-          <div class="snippet-row">
-            <div>
-              <div class="snippet-name">URL-only (Claude / ChatGPT)</div>
-              <div class="snippet-val">{mcpUrl}?access_token=dcp-YOUR_KEY</div>
-            </div>
-            <button class="btn btn-sm" onclick={() => copy(`${mcpUrl}?access_token=dcp-YOUR_KEY`, "url")}>
-              {copied === "url" ? "Copied" : "Copy"}
-            </button>
-          </div>
-          <div class="snippet-row">
-            <div>
-              <div class="snippet-name">Health Check</div>
-              <div class="snippet-val">{mcpUrl.replace(/\/mcp$/, "")}/health</div>
-            </div>
-            <button class="btn btn-sm" onclick={() => copy(`${mcpUrl.replace(/\/mcp$/, "")}/health`, "hl")}>
-              {copied === "hl" ? "Copied" : "Copy"}
-            </button>
-          </div>
-        </div>
-
-        <div class="block">
-          <div class="block-label">Recent Activity</div>
-          {#if !audit.length}
-            <div class="muted">No MCP tool calls yet.</div>
-          {:else}
-            <table>
-              <thead><tr><th>Time</th><th>Route</th><th>Tool</th><th>Result</th></tr></thead>
-              <tbody>
-                {#each audit.slice(0, 8) as entry}
-                  <tr>
-                    <td class="mono muted">{entry.ts}</td>
-                    <td class="mono">{entry.route ?? "global"}</td>
-                    <td class="mono">{entry.tool ?? entry.event}</td>
-                    <td><span class="tag {entry.ok ? 'ok' : 'warn'}">{entry.ok ? "ok" : "err"}</span></td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          {/if}
-        </div>
-
-      {:else if activeTab === "tunnels"}
-        <div class="view-head">
-          <div>
-            <h1>Tunnels</h1>
-            <p>Choose how AI clients reach 127.0.0.1:{status?.mcp_port ?? 55555}/mcp.</p>
-          </div>
-          <button class="btn" onclick={checkDeps}>Check CLI</button>
-        </div>
-
-        <div class="mode-list">
-          {#each FLOWS as flow}
-            <button
-              type="button"
-              class="mode-option {selectedMode === flow.id ? 'active' : ''}"
-              onclick={() => (selectedMode = flow.id)}
+              class="ep-item {selectedEp === name ? 'active' : ''}"
+              onclick={() => { selectedEp = name; activeTab = "endpoints"; }}
             >
-              <div>
-                <div class="mode-title">{flow.label}</div>
-                <div class="mode-desc">{flow.desc}</div>
-              </div>
-              <span class="tag">{flow.badge}</span>
+              <span class="ep-dot"></span>
+              <span class="ep-text">/mcp/d/{name}</span>
             </button>
           {/each}
         </div>
+      </div>
 
-        {#if depForActive}
-          <div class="row" style="margin-bottom:14px">
-            <span class="tag {depForActive.installed ? 'ok' : 'warn'}">
-              {depForActive.name}: {depForActive.installed ? "installed" : "missing"}
-            </span>
-            {#if !depForActive.installed}
-              <span class="mono muted">{depForActive.install_hint}</span>
-            {/if}
-          </div>
-        {/if}
+      <div class="mode-switch">
+        <button class={status?.sensitive_mode === "strict" ? "active" : ""} onclick={() => updateConfig({ sensitive_mode: "strict" })}>strict</button>
+        <button class={status?.sensitive_mode === "idc" ? "active" : ""} onclick={() => updateConfig({ sensitive_mode: "idc" })}>idc</button>
+      </div>
+    </div>
 
-        <form class="row" onsubmit={saveTunnel}>
-          {#if selectedMode === "cloudflare-named"}
-            <input class="grow" placeholder="Permanent URL (e.g. https://pc.n1n4u.in)" bind:value={publicUrl} />
-            <input
-              class="grow"
-              type="password"
-              placeholder={tunnelInfo?.has_cloudflare_token ? "Token saved in vault (paste to replace)" : "Cloudflare tunnel token"}
-              bind:value={cfToken}
-            />
-          {:else if selectedMode === "ngrok"}
-            <input class="grow" placeholder="Static domain (optional)" bind:value={ngrokDomain} />
-            <input
-              class="grow"
-              type="password"
-              placeholder={tunnelInfo?.has_ngrok_token ? "Authtoken saved (paste to replace)" : "ngrok authtoken"}
-              bind:value={ngrokToken}
-            />
-          {/if}
-          <button class="btn-primary" type="submit">Apply &amp; Restart</button>
-          {#if notice}<span class="muted">{notice}</span>{/if}
-        </form>
+    <!-- Bottom-left rectangular status card (opens Concept C compact dialog) -->
+    <div class="pane-foot">
+      <button
+        class="status-rect {status?.tunnel.connected ? '' : 'warn'}"
+        title="Open Quick Control"
+        onclick={() => (dialog = "control")}
+      >
+        <span class="s-dot"></span>
+        <span>
+          {status ? (status.tunnel.connected ? "Connected" : "Reconnecting") : "Offline"}
+          · {tunnelShortLabel}
+        </span>
+      </button>
+    </div>
+  </aside>
 
-      {:else if activeTab === "routes"}
-        <div class="view-head">
-          <div>
-            <h1>Repo Routes</h1>
-            <p>Hard-jailed single-folder MCP endpoints at /mcp/d/:slug.</p>
-          </div>
-        </div>
-
-        <form class="row" style="margin-bottom:18px" onsubmit={addRoute}>
-          <input placeholder="slug (e.g. myapp)" bind:value={slug} />
-          <input class="grow" placeholder="folder path" bind:value={routePath} />
-          <label class="check-label"><input type="checkbox" bind:checked={readOnly} /> read-only</label>
-          <button class="btn-primary" type="submit">Add Route</button>
-        </form>
-
-        {#if !Object.keys(routes).length}
-          <div class="muted">No repo routes added yet. Global /mcp stays active.</div>
-        {:else}
-          <table>
-            <thead><tr><th>Endpoint</th><th>Folder</th><th>Access</th><th></th></tr></thead>
-            <tbody>
-              {#each Object.entries(routes) as [name, cfg]}
-                <tr>
-                  <td class="mono">/mcp/d/{name}</td>
-                  <td class="mono muted">{cfg.path}</td>
-                  <td><span class="tag">{cfg.read_only ? "ro" : "rw"}</span></td>
-                  <td style="text-align:right">
-                    <button class="btn-danger" onclick={() => removeRoute(name)}>Remove</button>
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-
-      {:else if activeTab === "keys"}
-        <div class="view-head">
-          <div>
-            <h1>API Keys</h1>
-            <p>Argon2id-hashed dcp- keys persisted in AES-256-GCM vault.enc.</p>
-          </div>
-        </div>
-
-        <form class="row" style="margin-bottom:12px" onsubmit={createKey}>
-          <input placeholder="label" bind:value={keyLabel} />
-          <input class="grow" placeholder="scope (* or d/slug)" bind:value={keyScope} />
-          <select bind:value={keyTtl}>
-            <option value="never">never</option>
-            <option value="10m">10m</option>
-            <option value="24h">24h</option>
-            <option value="30d">30d</option>
-          </select>
-          <button class="btn-primary" type="submit">Create Key</button>
-        </form>
-
-        {#if newKey}
-          <div class="reveal" style="margin-bottom:18px">
-            <span class="mono" style="word-break:break-all">{newKey}</span>
-            <button class="btn btn-sm" onclick={() => copy(newKey, "key")}>{copied === "key" ? "Copied" : "Copy"}</button>
-          </div>
-        {/if}
-
-        {#if !keys.length}
-          <div class="muted">No API keys created yet.</div>
-        {:else}
-          <table>
-            <thead><tr><th>Prefix</th><th>Label</th><th>Scope</th><th></th></tr></thead>
-            <tbody>
-              {#each keys as k}
-                <tr>
-                  <td class="mono">{k.prefix}…</td>
-                  <td>{k.label}</td>
-                  <td class="mono muted">{k.scope}</td>
-                  <td style="text-align:right">
-                    <button class="btn-danger" onclick={() => revokeKey(k.id)}>Revoke</button>
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-
-      {:else if activeTab === "audit"}
-        <div class="view-head">
-          <div>
-            <h1>Audit Log</h1>
-            <p>MCP tool execution history (no file contents or secrets).</p>
-          </div>
+  <!-- Main Stage -->
+  <div class="stage-col">
+    <header class="stage-bar">
+      <div class="crumb">
+        <span class="crumb-dim">{activeTab}</span>
+        <span class="crumb-sep">/</span>
+        <span class="crumb-cur">{activeTab === "endpoints" ? activeEpLabel : activeTab}</span>
+      </div>
+      <div class="row">
+        {#if activeTab === "endpoints"}
+          <button class="btn" onclick={() => copy(activeFullUrl, "top")}>{copied === "top" ? "Copied" : "Copy URL"}</button>
+          <button class="btn-primary" onclick={() => (dialog = "route")}>+ Route</button>
+        {:else if activeTab === "keys"}
+          <button class="btn-primary" onclick={() => { newKey = ""; dialog = "key"; }}>+ New Key</button>
+        {:else if activeTab === "tunnels"}
+          <button class="btn" onclick={checkDeps}>Check CLI</button>
+        {:else if activeTab === "audit"}
           <button class="btn" onclick={refresh}>Refresh</button>
-        </div>
-
-        {#if !audit.length}
-          <div class="muted">No tool calls recorded yet.</div>
-        {:else}
-          <table>
-            <thead><tr><th>Timestamp</th><th>Route</th><th>Tool</th><th>Result</th></tr></thead>
-            <tbody>
-              {#each audit.slice(0, 50) as entry}
-                <tr>
-                  <td class="mono muted">{entry.ts}</td>
-                  <td class="mono">{entry.route ?? "global"}</td>
-                  <td class="mono">{entry.tool ?? entry.event}</td>
-                  <td><span class="tag {entry.ok ? 'ok' : 'warn'}">{entry.ok ? "ok" : "err"}</span></td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
         {/if}
+      </div>
+    </header>
 
-      {:else if activeTab === "settings"}
-        <div class="view-head">
+    <div class="stage-scroll">
+      <div class="stage-inner">
+        {#if activeTab === "endpoints"}
+          <!-- Architecture Pipeline (Concept A + live left-to-right glow) -->
+          <section class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:14px">
+              <div class="card-label" style="margin:0">Architecture Pipeline</div>
+              <button class="btn" style="padding:3px 10px;font-size:11px" onclick={triggerFlow}>Test Pulse</button>
+            </div>
+            <div class="pipeline-row {flowing ? 'flowing' : ''}">
+              <div class="pipe-node node-1">
+                <svg class="ic" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" /><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" /></svg>
+                <div>
+                  <div class="pipe-node-title">AI Client</div>
+                  <div class="pipe-node-sub">Gemini / Claude / CLI</div>
+                </div>
+              </div>
+              <div class="pipe-link link-1"><span class="pulse-beam"></span></div>
+              <div class="pipe-node node-2">
+                <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M3.6 9h16.8M3.6 15h16.8" /></svg>
+                <div>
+                  <div class="pipe-node-title">{tunnelShortLabel}</div>
+                  <div class="pipe-node-sub">Tunnel</div>
+                </div>
+              </div>
+              <div class="pipe-link link-2"><span class="pulse-beam"></span></div>
+              <div class="pipe-node node-3 highlight">
+                <img src="/favicon.svg" alt="DCP" style="width:22px;height:22px" />
+                <div>
+                  <div class="pipe-node-title">DCP :{status?.mcp_port ?? 55555}</div>
+                  <div class="pipe-node-sub">Rust Server</div>
+                </div>
+              </div>
+              <div class="pipe-link link-3"><span class="pulse-beam"></span></div>
+              <div class="pipe-node node-4">
+                <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2" /><line x1="8" y1="20" x2="16" y2="20" /><line x1="12" y1="16" x2="12" y2="20" /></svg>
+                <div>
+                  <div class="pipe-node-title">{status?.hostname ?? "This PC"}</div>
+                  <div class="pipe-node-sub">{status ? `${status.os} / ${status.arch}` : "Local Host"}</div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 4-Cell Metric Strip (Concept A + live RAM/CPU) -->
+          <section class="metric-strip">
+            <div class="metric-cell">
+              <div class="metric-k">Uptime</div>
+              <div class="metric-v">{fmtUptime(status?.uptime_secs)}</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-k">Daemon RAM / CPU</div>
+              <div class="metric-v">{status ? `${status.ram_mb ?? 0} MB` : "—"} <span class="muted" style="font-size:13px;font-weight:400">{status ? `${status.cpu_pct ?? 0}%` : ""}</span></div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-k">Keys</div>
+              <div class="metric-v">{keys.length} loaded</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-k">Retry Delay</div>
+              <div class="metric-v">{status?.retry_interval_secs ?? 5}s</div>
+            </div>
+          </section>
+
+          {#if selectedEp !== "global" && routes[selectedEp]}
+            <section class="card">
+              <div class="row" style="justify-content:space-between">
+                <div>
+                  <div class="card-label" style="margin-bottom:4px">Jailed Folder</div>
+                  <div class="mono" style="color:#fff">{routes[selectedEp].path}</div>
+                </div>
+                <div class="row">
+                  <span class="pill-tag">{routes[selectedEp].read_only ? "ro" : "rw"}</span>
+                  <button class="btn-danger" onclick={() => removeRoute(selectedEp)}>Remove</button>
+                </div>
+              </div>
+            </section>
+          {/if}
+
+          <!-- Recent MCP Tool Calls Table (Concept A) -->
+          <section class="table-card">
+            <div class="table-head">
+              <h2>Recent MCP Tool Calls</h2>
+              <button class="btn" onclick={refresh}>Refresh</button>
+            </div>
+            {#if !audit.length}
+              <div class="muted" style="padding:18px">No tool calls recorded yet.</div>
+            {:else}
+              <table>
+                <thead><tr><th>Tool Name</th><th>Timestamp</th><th>Status</th><th>Duration</th></tr></thead>
+                <tbody>
+                  {#each audit.slice(0, 12) as entry}
+                    <tr>
+                      <td class="mono" style="color:#fff">{entry.tool ?? entry.event}</td>
+                      <td class="mono muted">{fmtTime(entry.ts)}</td>
+                      <td><span class={entry.ok ? "pill-ok" : "pill-warn"}>{entry.ok ? "ok" : "err"}</span></td>
+                      <td class="mono muted">{entry.duration_ms != null ? `${entry.duration_ms}ms` : "—"}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {/if}
+          </section>
+
+        {:else if activeTab === "tunnels"}
+          <section class="card">
+            <div class="card-label">Tunnel Mode</div>
+            <div class="mode-list">
+              {#each FLOWS as flow}
+                <button
+                  type="button"
+                  class="mode-row {selectedMode === flow.id ? 'active' : ''}"
+                  onclick={() => (selectedMode = flow.id)}
+                >
+                  <div>
+                    <div style="font-weight:600;color:#fff">{flow.label}</div>
+                    <div class="muted" style="font-size:12px">{flow.desc}</div>
+                  </div>
+                  <span class="pill-tag">{flow.badge}</span>
+                </button>
+              {/each}
+            </div>
+
+            {#if depForActive}
+              <div class="row" style="margin-bottom:12px">
+                <span class={depForActive.installed ? "pill-ok" : "pill-warn"}>
+                  {depForActive.name}: {depForActive.installed ? "installed" : "missing"}
+                </span>
+                {#if !depForActive.installed}
+                  <button class="btn" type="button" onclick={() => installDep(depForActive.name)}>Auto-Install {depForActive.name}</button>
+                  <span class="mono muted">{depForActive.install_hint}</span>
+                {/if}
+                {#if installMsg}<span class="muted">{installMsg}</span>{/if}
+              </div>
+            {/if}
+
+            <form class="row" onsubmit={saveTunnel}>
+              {#if selectedMode === "cloudflare-named"}
+                <input class="grow" placeholder="Permanent URL (e.g. https://pc.n1n4u.in)" bind:value={publicUrl} />
+                <input
+                  class="grow"
+                  type="password"
+                  placeholder={tunnelInfo?.has_cloudflare_token ? "Token saved in vault (paste to replace)" : "Cloudflare tunnel token"}
+                  bind:value={cfToken}
+                />
+              {:else if selectedMode === "ngrok"}
+                <input class="grow" placeholder="Static domain (optional)" bind:value={ngrokDomain} />
+                <input
+                  class="grow"
+                  type="password"
+                  placeholder={tunnelInfo?.has_ngrok_token ? "Authtoken saved (paste to replace)" : "ngrok authtoken"}
+                  bind:value={ngrokToken}
+                />
+              {/if}
+              <button class="btn-primary" type="submit">Apply &amp; Restart</button>
+              {#if notice}<span class="muted">{notice}</span>{/if}
+            </form>
+          </section>
+
+        {:else if activeTab === "keys"}
+          <section class="table-card">
+            <div class="table-head"><h2>API Keys (dcp- · Argon2id)</h2></div>
+            {#if !keys.length}
+              <div class="muted" style="padding:18px">No API keys created yet.</div>
+            {:else}
+              <table>
+                <thead><tr><th>Prefix</th><th>Label</th><th>Scope</th><th></th></tr></thead>
+                <tbody>
+                  {#each keys as k}
+                    <tr>
+                      <td class="mono" style="color:#fff">{k.prefix}…</td>
+                      <td>{k.label}</td>
+                      <td class="mono muted">{k.scope}</td>
+                      <td style="text-align:right">
+                        <button class="btn-danger" onclick={() => revokeKey(k.id)}>Revoke</button>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {/if}
+          </section>
+
+        {:else if activeTab === "audit"}
+          <section class="table-card">
+            <div class="table-head"><h2>Audit Log</h2></div>
+            {#if !audit.length}
+              <div class="muted" style="padding:18px">No tool calls recorded yet.</div>
+            {:else}
+              <table>
+                <thead><tr><th>Tool Name</th><th>Timestamp</th><th>Route</th><th>Status</th></tr></thead>
+                <tbody>
+                  {#each audit.slice(0, 50) as entry}
+                    <tr>
+                      <td class="mono" style="color:#fff">{entry.tool ?? entry.event}</td>
+                      <td class="mono muted">{fmtTime(entry.ts)}</td>
+                      <td class="mono muted">{entry.route ?? "global"}</td>
+                      <td><span class={entry.ok ? "pill-ok" : "pill-warn"}>{entry.ok ? "ok" : "err"}</span></td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {/if}
+          </section>
+
+        {:else if activeTab === "settings"}
+          <section class="card">
+            <div class="card-label">Policy &amp; Runtime</div>
+            <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
+              <div>
+                <div style="color:#fff;font-weight:500">Sensitive Mode</div>
+                <div class="muted" style="font-size:12px">strict redacts/blocks secrets; idc gives full raw access.</div>
+              </div>
+              <div class="mode-switch" style="width:140px">
+                <button class={status?.sensitive_mode === "strict" ? "active" : ""} onclick={() => updateConfig({ sensitive_mode: "strict" })}>strict</button>
+                <button class={status?.sensitive_mode === "idc" ? "active" : ""} onclick={() => updateConfig({ sensitive_mode: "idc" })}>idc</button>
+              </div>
+            </div>
+            <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
+              <div>
+                <div style="color:#fff;font-weight:500">Expose UI on MCP Port</div>
+                <div class="muted" style="font-size:12px">Serve this dashboard under /ui on :{status?.mcp_port ?? 55555}.</div>
+              </div>
+              <button class="btn" onclick={() => updateConfig({ expose_ui: !status?.expose_ui })}>
+                {status?.expose_ui ? "Enabled" : "Disabled"}
+              </button>
+            </div>
+            <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
+              <div>
+                <div style="color:#fff;font-weight:500">Auto-Accept (Turbo)</div>
+                <div class="muted" style="font-size:12px">Execute MCP tool calls without local approval popups.</div>
+              </div>
+              <span class="pill-ok">{status?.auto_accept ? "on" : "off"}</span>
+            </div>
+            <div class="row" style="justify-content:space-between;padding:10px 0">
+              <div>
+                <div style="color:#fff;font-weight:500">Updates (GitHub latest.json)</div>
+                <div class="muted" style="font-size:12px">
+                  {#if updateInfo?.error}
+                    {updateInfo.error}
+                  {:else if updateInfo}
+                    Latest: {updateInfo.latest_version} ({updateInfo.tag}) {updateInfo.update_available ? "— update available" : "— up to date"}
+                  {:else}
+                    Verify and download releases with SHA-256 check.
+                  {/if}
+                </div>
+              </div>
+              <div class="row">
+                <button class="btn" disabled={updateBusy} onclick={checkUpdate}>{updateBusy ? "Checking..." : "Check Update"}</button>
+                {#if updateInfo?.asset}
+                  <button class="btn-primary" disabled={updateBusy} onclick={downloadUpdate}>Download</button>
+                {/if}
+              </div>
+            </div>
+            {#if notice}<div class="mono muted" style="margin-top:8px">{notice}</div>{/if}
+          </section>
+        {/if}
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Concept C — Compact Dialogs -->
+{#if dialog === "control"}
+  <div class="modal-backdrop" onclick={() => (dialog = null)} role="presentation">
+    <div class="modal-card" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1">
+      <div class="modal-head">
+        <div class="modal-title">
+          <img src="/favicon.svg" alt="DCP" style="width:26px;height:26px" />
           <div>
-            <h1>Settings</h1>
-            <p>Policy settings persisted in config.toml.</p>
+            <h3>DCP</h3>
+            <div class="modal-sub">Device Control Protocol</div>
           </div>
         </div>
+        <button class="icon-btn" onclick={() => (dialog = null)} aria-label="Close">✕</button>
+      </div>
 
-        <div class="setting-row">
-          <div>
-            <div class="snippet-name">Sensitive Mode</div>
-            <div class="mode-desc">strict redacts/blocks secrets; idc gives full raw access (auth still active).</div>
+      <div class="modal-block">
+        <div class="row" style="justify-content:space-between">
+          <div class="row">
+            <span class="s-dot" style="width:8px;height:8px;border-radius:999px;background:{status?.tunnel.connected ? '#3fb950' : '#d29922'}"></span>
+            <strong style="color:#fff">{status?.tunnel.connected ? "Connected" : "Reconnecting"} · {tunnelShortLabel}</strong>
           </div>
-          <div class="mode-switch" style="width:140px">
-            <button class={status?.sensitive_mode === "strict" ? "active" : ""} onclick={() => updateConfig({ sensitive_mode: "strict" })}>strict</button>
-            <button class={status?.sensitive_mode === "idc" ? "active" : ""} onclick={() => updateConfig({ sensitive_mode: "idc" })}>idc</button>
-          </div>
+          <button class="btn" onclick={restartTunnel}>Restart</button>
         </div>
-
-        <div class="setting-row">
-          <div>
-            <div class="snippet-name">Expose UI on MCP Port</div>
-            <div class="mode-desc">Serve this dashboard under /ui on port {status?.mcp_port ?? 55555}.</div>
-          </div>
-          <button class="btn" onclick={() => updateConfig({ expose_ui: !status?.expose_ui })}>
-            {status?.expose_ui ? "Enabled" : "Disabled"}
-          </button>
+        <div class="row" style="justify-content:space-between;border-top:1px solid #282830;padding-top:10px">
+          <span class="mono" style="color:#e4e4e7;word-break:break-all">{baseUrl}</span>
+          <button class="btn" onclick={() => copy(baseUrl, "dlg")}>{copied === "dlg" ? "Copied" : "Copy"}</button>
         </div>
+      </div>
 
-        <div class="setting-row">
-          <div>
-            <div class="snippet-name">Auto-Accept (Turbo)</div>
-            <div class="mode-desc">Always accept tool calls without extra local approval dialogs.</div>
-          </div>
-          <span class="tag ok">{status?.auto_accept ? "on" : "off"}</span>
+      <div class="chip-bar">
+        {#each FLOWS as f}
+          <button class={status?.tunnel.mode === f.id ? "active" : ""} onclick={() => switchModeQuick(f.id)}>{f.short}</button>
+        {/each}
+      </div>
+
+      <div class="row" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <button class="btn" onclick={() => { activeTab = "keys"; dialog = null; }}>Keys (dcp-)</button>
+        <button class="btn" onclick={() => { activeTab = "audit"; dialog = null; }}>Logs</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if dialog === "route"}
+  <div class="modal-backdrop" onclick={() => (dialog = null)} role="presentation">
+    <div class="modal-card" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1">
+      <div class="modal-head">
+        <div class="modal-title"><h3>Add Repo Route</h3></div>
+        <button class="icon-btn" onclick={() => (dialog = null)} aria-label="Close">✕</button>
+      </div>
+      <form class="modal-block" onsubmit={addRoute}>
+        <input placeholder="slug (e.g. myapp)" bind:value={slug} />
+        <input placeholder="folder path (e.g. D:\Project\MyApp)" bind:value={routePath} />
+        <label class="check-label"><input type="checkbox" bind:checked={readOnly} /> read-only</label>
+        <button class="btn-primary" type="submit">Add /mcp/d/:slug</button>
+      </form>
+    </div>
+  </div>
+{/if}
+
+{#if dialog === "key"}
+  <div class="modal-backdrop" onclick={() => (dialog = null)} role="presentation">
+    <div class="modal-card" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1">
+      <div class="modal-head">
+        <div class="modal-title"><h3>Create API Key</h3></div>
+        <button class="icon-btn" onclick={() => (dialog = null)} aria-label="Close">✕</button>
+      </div>
+      <form class="modal-block" onsubmit={createKey}>
+        <input placeholder="label" bind:value={keyLabel} />
+        <input placeholder="scope (* or d/slug)" bind:value={keyScope} />
+        <select bind:value={keyTtl}>
+          <option value="never">never</option>
+          <option value="10m">10m</option>
+          <option value="24h">24h</option>
+          <option value="30d">30d</option>
+        </select>
+        <button class="btn-primary" type="submit">Generate dcp- Key</button>
+      </form>
+      {#if newKey}
+        <div class="reveal">
+          <span class="mono" style="word-break:break-all">{newKey}</span>
+          <button class="btn" onclick={() => copy(newKey, "nkey")}>{copied === "nkey" ? "Copied" : "Copy"}</button>
         </div>
       {/if}
     </div>
-  </main>
-</div>
+  </div>
+{/if}

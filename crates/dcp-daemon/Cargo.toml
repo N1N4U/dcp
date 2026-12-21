@@ -19,9 +19,11 @@ dcp-tools = { path = "../dcp-tools" }
 dcp-tunnel = { path = "../dcp-tunnel" }
 futures-util.workspace = true
 mime_guess.workspace = true
+reqwest.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sysinfo.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true

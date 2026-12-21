@@ -251,8 +251,10 @@ async fn handle_mcp_rpc(
         "tools/call" => {
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let started = std::time::Instant::now();
             match call_tool(&ctx, tool_name, &tool_args).await {
                 Ok(res) => {
+                    let duration_ms = started.elapsed().as_millis() as u64;
                     state
                         .audit
                         .append(AuditEntry {
@@ -263,12 +265,14 @@ async fn handle_mcp_rpc(
                             actor: Some(actor),
                             ok: true,
                             detail: None,
+                            duration_ms: Some(duration_ms),
                         })
                         .await;
                     state.emit(format!("tool:{tool_name}"));
                     json!({ "jsonrpc": "2.0", "id": id, "result": res })
                 }
                 Err(err) => {
+                    let duration_ms = started.elapsed().as_millis() as u64;
                     state
                         .audit
                         .append(AuditEntry {
@@ -279,6 +283,7 @@ async fn handle_mcp_rpc(
                             actor: Some(actor),
                             ok: false,
                             detail: Some(err.to_string()),
+                            duration_ms: Some(duration_ms),
                         })
                         .await;
                     json!({

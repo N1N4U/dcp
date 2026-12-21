@@ -12,6 +12,8 @@ pub struct AuditEntry {
     pub actor: Option<String>,
     pub ok: bool,
     pub detail: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
