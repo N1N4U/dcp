@@ -260,7 +260,7 @@
   <aside class="rail">
     <div class="rail-stack">
       <button class="rail-logo" title="Quick Control" onclick={() => (dialog = "control")}>
-        <img src="/favicon.svg" alt="DCP" />
+        <img src="/logo.png" alt="DCP" />
       </button>
 
       <button class="rail-btn {activeTab === 'endpoints' ? 'active' : ''}" title="Endpoints" onclick={() => (activeTab = "endpoints")}>
@@ -301,9 +301,8 @@
             class="ep-item {selectedEp === 'global' ? 'active' : ''}"
             onclick={() => { selectedEp = "global"; activeTab = "endpoints"; }}
           >
-            <span class="ep-dot"></span>
+            <span class="ep-dot {status?.tunnel.connected ? 'live' : ''}"></span>
             <span class="ep-text">{displayHost}</span>
-            {#if status?.tunnel.connected}<span class="ep-live"></span>{/if}
           </button>
 
           {#each Object.keys(routes) as name}
@@ -389,7 +388,7 @@
               </div>
               <div class="pipe-link link-2"><span class="pulse-beam"></span></div>
               <div class="pipe-node node-3 highlight">
-                <img src="/favicon.svg" alt="DCP" style="width:22px;height:22px" />
+                <img src="/logo.png" alt="DCP" style="width:22px;height:22px;flex-shrink:0" />
                 <div>
                   <div class="pipe-node-title">DCP :{status?.mcp_port ?? 55555}</div>
                   <div class="pipe-node-sub">Rust Server</div>
@@ -406,23 +405,23 @@
             </div>
           </section>
 
-          <!-- 4-Cell Metric Strip (Concept A + live RAM/CPU) -->
+          <!-- 4-Cell Metric Strip (Uptime, RAM, CPU .00%, Keys) -->
           <section class="metric-strip">
             <div class="metric-cell">
               <div class="metric-k">Uptime</div>
               <div class="metric-v">{fmtUptime(status?.uptime_secs)}</div>
             </div>
             <div class="metric-cell">
-              <div class="metric-k">Daemon RAM / CPU</div>
-              <div class="metric-v">{status ? `${status.ram_mb ?? 0} MB` : "—"} <span class="muted" style="font-size:13px;font-weight:400">{status ? `${status.cpu_pct ?? 0}%` : ""}</span></div>
+              <div class="metric-k">RAM</div>
+              <div class="metric-v">{status ? `${Number(status.ram_mb ?? 0).toFixed(1)} MB` : "—"}</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-k">CPU</div>
+              <div class="metric-v">{status ? `${Number(status.cpu_pct ?? 0).toFixed(2)}%` : "—"}</div>
             </div>
             <div class="metric-cell">
               <div class="metric-k">Keys</div>
               <div class="metric-v">{keys.length} loaded</div>
-            </div>
-            <div class="metric-cell">
-              <div class="metric-k">Retry Delay</div>
-              <div class="metric-v">{status?.retry_interval_secs ?? 5}s</div>
             </div>
           </section>
 
@@ -598,21 +597,21 @@
             </div>
             <div class="row" style="justify-content:space-between;padding:10px 0">
               <div>
-                <div style="color:#fff;font-weight:500">Updates (GitHub latest.json)</div>
+                <div style="color:#fff;font-weight:500">Updates</div>
                 <div class="muted" style="font-size:12px">
                   {#if updateInfo?.error}
                     {updateInfo.error}
                   {:else if updateInfo}
-                    Latest: {updateInfo.latest_version} ({updateInfo.tag}) {updateInfo.update_available ? "— update available" : "— up to date"}
+                    Latest: {updateInfo.latest_version} {updateInfo.update_available ? "— update available" : "— up to date"}
                   {:else}
-                    Verify and download releases with SHA-256 check.
+                    Check for new DCP releases and verify integrity.
                   {/if}
                 </div>
               </div>
               <div class="row">
                 <button class="btn" disabled={updateBusy} onclick={checkUpdate}>{updateBusy ? "Checking..." : "Check Update"}</button>
-                {#if updateInfo?.asset}
-                  <button class="btn-primary" disabled={updateBusy} onclick={downloadUpdate}>Download</button>
+                {#if updateInfo?.asset && updateInfo?.update_available}
+                  <button class="btn-primary" disabled={updateBusy} onclick={downloadUpdate}>Install Update</button>
                 {/if}
               </div>
             </div>
@@ -630,7 +629,7 @@
     <div class="modal-card" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1">
       <div class="modal-head">
         <div class="modal-title">
-          <img src="/favicon.svg" alt="DCP" style="width:26px;height:26px" />
+          <img src="/logo.png" alt="DCP" style="width:26px;height:26px" />
           <div>
             <h3>DCP</h3>
             <div class="modal-sub">Device Control Protocol</div>

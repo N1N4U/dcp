@@ -207,17 +207,8 @@ body,
   flex-shrink: 0;
 }
 
-.ep-item.active .ep-dot {
-  background: var(--accent);
-}
-
-.ep-live {
-  margin-left: auto;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
+.ep-dot.live {
   background: var(--ok);
-  flex-shrink: 0;
 }
 
 .ep-text {
@@ -362,7 +353,7 @@ body,
 /* Live Animated Architecture Pipeline */
 .pipeline-row {
   display: grid;
-  grid-template-columns: 1fr 44px 1fr 44px 1fr 44px 1fr;
+  grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr) 28px minmax(0, 1fr) 28px minmax(0, 1fr);
   align-items: center;
   gap: 0;
 }
@@ -381,12 +372,18 @@ body,
   background: var(--card-inner);
   border: 1.5px solid var(--line-strong);
   border-radius: 10px;
-  padding: 18px 18px;
+  padding: 16px 14px;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 11px;
   min-width: 0;
+  overflow: hidden;
   transition: border-color 0.25s ease, box-shadow 0.25s ease, background 0.25s ease;
+}
+
+.pipe-node > div {
+  min-width: 0;
+  flex: 1;
 }
 
 .pipe-node.highlight {

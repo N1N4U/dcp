@@ -65,7 +65,7 @@ pub async fn check_for_update() -> Result<UpdateCheckResult> {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let platform_key = current_platform_key().to_string();
     let asset = manifest.platforms.get(&platform_key).cloned();
-    let update_available = manifest.version != current && !manifest.version.starts_with(&current);
+    let update_available = manifest.version != current;
 
     Ok(UpdateCheckResult {
         current_version: current,

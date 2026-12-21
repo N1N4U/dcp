@@ -86,7 +86,8 @@ async fn api_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         );
         if let Some(p) = sys.process(pid) {
             let mb = (p.memory() as f64) / (1024.0 * 1024.0);
-            ((mb * 10.0).round() / 10.0, (p.cpu_usage() * 10.0).round() / 10.0)
+            let cpu = (p.cpu_usage() as f64 * 100.0).round() / 100.0;
+            ((mb * 10.0).round() / 10.0, cpu)
         } else {
             (0.0, 0.0)
         }
@@ -440,13 +441,32 @@ async fn api_update_download(State(state): State<Arc<AppState>>) -> Response {
         .unwrap_or("dcp-update.bin");
     let dest = data_dir.join("updates").join(filename);
     match crate::updater::download_and_verify(&asset, &dest).await {
-        Ok(sha256) => Json(json!({
-            "ok": true,
-            "path": dest,
-            "sha256": sha256,
-            "version": check.latest_version,
-        }))
-        .into_response(),
+        Ok(sha256) => {
+            #[cfg(windows)]
+            let launched = {
+                use std::os::windows::process::CommandExt;
+                if dest.extension().and_then(|s| s.to_str()) == Some("exe") {
+                    std::process::Command::new(&dest)
+                        .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+                        .creation_flags(0x0000_0008) // DETACHED_PROCESS
+                        .spawn()
+                        .is_ok()
+                } else {
+                    false
+                }
+            };
+            #[cfg(not(windows))]
+            let launched = false;
+
+            Json(json!({
+                "ok": true,
+                "path": dest,
+                "sha256": sha256,
+                "version": check.latest_version,
+                "launched": launched,
+            }))
+            .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e.to_string() })),
