@@ -22,6 +22,8 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist
 OutputBaseFilename=dcp-windows-amd64-setup
+SetupIconFile=..\desktop\icons\icon.ico
+UninstallDisplayIcon={app}\icon.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -36,20 +38,21 @@ Name: "autostart"; Description: "Start DCP automatically when signing in to Wind
 
 [Files]
 Source: "..\target\x86_64-pc-windows-msvc\release\dcp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\desktop\target\x86_64-pc-windows-msvc\release\dcp-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\desktop\icons\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Start DCP"; Filename: "{app}\{#AppExeName}"; Parameters: "start"
-Name: "{group}\Open DCP Dashboard"; Filename: "http://127.0.0.1:5555"
+Name: "{group}\DCP"; Filename: "{app}\dcp-desktop.exe"; IconFilename: "{app}\icon.ico"
 Name: "{group}\Uninstall DCP"; Filename: "{uninstallexe}"
 
 [Registry]
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addpath; Check: NeedsAddPath('{app}')
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DCP"; ValueData: """{app}\{#AppExeName}"" start"; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DCP"; ValueData: """{app}\dcp-desktop.exe"""; Tasks: autostart
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Parameters: "init --admin-port {code:GetAdminPort} --mcp-port {code:GetMcpPort} --tunnel {code:GetTunnelMode}"; Flags: runhidden waituntilterminated
-Filename: "{app}\{#AppExeName}"; Parameters: "start"; Description: "Start DCP daemon now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\dcp-desktop.exe"; Description: "Open DCP"; Flags: nowait postinstall skipifsilent
 
 [Code]
 var

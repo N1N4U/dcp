@@ -44,14 +44,18 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
-      - name: Build Windows AMD64 binary
+      - name: Build Windows AMD64 daemon binary
         run: cargo build --release --target x86_64-pc-windows-msvc --bin dcp
+      - name: Build Windows AMD64 Tauri desktop launcher
+        run: cargo build --release --target x86_64-pc-windows-msvc --manifest-path desktop/Cargo.toml
       - name: Package portable ZIP
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           New-Item -ItemType Directory -Force staging | Out-Null
           Copy-Item "target/x86_64-pc-windows-msvc/release/dcp.exe" "staging/dcp.exe"
+          Copy-Item "desktop/target/x86_64-pc-windows-msvc/release/dcp-desktop.exe" "staging/dcp-desktop.exe"
+          Copy-Item "desktop/icons/icon.ico" "staging/icon.ico"
           Copy-Item "README.md" "staging/README.md"
           Compress-Archive -Path "staging/*" -DestinationPath "dist/dcp-windows-amd64-portable.zip" -Force
       - name: Build Windows Setup Wizard (Inno Setup)
