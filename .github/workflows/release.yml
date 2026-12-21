@@ -8,6 +8,10 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ui:
     runs-on: ubuntu-latest
@@ -150,6 +154,41 @@ jobs:
         with:
           pattern: dcp-*
           merge-multiple: true
+      - name: Generate latest.json and SHA256SUMS
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          sha256sum dcp-* > SHA256SUMS.txt
+          python3 - <<'PY'
+          import hashlib, json, os
+          from datetime import datetime, timezone
+
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+
+          def entry(filename):
+              with open(filename, "rb") as f:
+                  digest = hashlib.sha256(f.read()).hexdigest()
+              return {"url": f"{base}/{filename}", "sha256": digest}
+
+          manifest = {
+              "version": tag.lstrip("v"),
+              "tag": tag,
+              "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "notes": f"Release {tag}",
+              "platforms": {
+                  "windows-x86_64-setup": entry("dcp-windows-amd64-setup.exe"),
+                  "windows-x86_64-portable": entry("dcp-windows-amd64-portable.zip"),
+                  "linux-x86_64-deb": entry("dcp-linux-amd64.deb"),
+                  "linux-x86_64-gnu": entry("dcp-linux-amd64.tar.gz"),
+                  "linux-x86_64-musl": entry("dcp-linux-musl-amd64.tar.gz"),
+              },
+          }
+          with open("latest.json", "w") as f:
+              json.dump(manifest, f, indent=2)
+          PY
       - uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -158,3 +197,5 @@ jobs:
             dcp-linux-amd64.deb
             dcp-linux-amd64.tar.gz
             dcp-linux-musl-amd64.tar.gz
+            latest.json
+            SHA256SUMS.txt
