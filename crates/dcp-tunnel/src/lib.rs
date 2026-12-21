@@ -41,8 +41,14 @@ pub struct DependencyStatus {
 }
 
 pub fn check_dependency(name: &str) -> DependencyStatus {
-    let installed = Command::new(name)
-        .arg("--version")
+    let mut cmd = Command::new(name);
+    cmd.arg("--version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let installed = cmd
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
@@ -189,18 +195,28 @@ pub fn spawn_supervisor(
     })
 }
 
+fn hide_console(cmd: &mut AsyncCommand) {
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW: prevents cloudflared/ngrok from flashing a black terminal
+        cmd.creation_flags(0x0800_0000);
+    }
+    let _ = cmd;
+}
+
 async fn start_cloudflared_quick(
     params: &SupervisorParams,
     status: Arc<RwLock<TunnelStatus>>,
 ) -> anyhow::Result<Child> {
     let bin = params.cloudflared_path.as_deref().unwrap_or("cloudflared");
     let local_url = format!("http://127.0.0.1:{}", params.mcp_port);
-    let mut child = AsyncCommand::new(bin)
-        .args(["tunnel", "--url", &local_url, "--no-autoupdate"])
+    let mut cmd = AsyncCommand::new(bin);
+    cmd.args(["tunnel", "--url", &local_url, "--no-autoupdate"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    hide_console(&mut cmd);
+    let mut child = cmd.spawn()?;
 
     if let Some(stderr) = child.stderr.take() {
         let status_clone = Arc::clone(&status);
@@ -234,12 +250,13 @@ async fn start_cloudflared_named(
         .filter(|t| !t.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("cloudflare_tunnel_token is required for cloudflare-named mode"))?;
 
-    let mut child = AsyncCommand::new(bin)
-        .args(["tunnel", "--no-autoupdate", "run", "--token", token])
+    let mut cmd = AsyncCommand::new(bin);
+    cmd.args(["tunnel", "--no-autoupdate", "run", "--token", token])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    hide_console(&mut cmd);
+    let mut child = cmd.spawn()?;
 
     let public_url = params
         .configured_public_url
@@ -283,6 +300,7 @@ async fn start_ngrok(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    hide_console(&mut cmd);
     if let Some(tok) = params
         .ngrok_authtoken
         .as_deref()

@@ -435,6 +435,8 @@ async fn run_shell_in(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
     let fut = cmd.output();
     let out = tokio::time::timeout(Duration::from_secs(timeout_secs), fut)
