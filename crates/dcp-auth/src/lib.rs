@@ -350,7 +350,7 @@ impl AuthStore {
             expires_at: now + Duration::hours(24),
         });
         data.refresh_tokens.insert(
-            refresh_token.clone(),
+            sha256_hex(&refresh_token),
             RefreshToken {
                 client_id: entry.client_id,
                 scope: entry.scope.clone(),
@@ -367,14 +367,15 @@ impl AuthStore {
         refresh_token: &str,
     ) -> Result<(String, String, String)> {
         let now = Utc::now();
+        let token_key = sha256_hex(refresh_token);
         let mut data = self.state.write().await;
         let entry = data
             .refresh_tokens
-            .get(refresh_token)
+            .get(&token_key)
             .cloned()
             .ok_or_else(|| anyhow!("invalid refresh token"))?;
         if entry.expires_at <= now {
-            data.refresh_tokens.remove(refresh_token);
+            data.refresh_tokens.remove(&token_key);
             self.persist_locked(&data).await?;
             return Err(anyhow!("refresh token expired"));
         }
@@ -391,6 +392,14 @@ impl AuthStore {
         prune_expired(&mut data, now);
         self.persist_locked(&data).await?;
         Ok((access_token, refresh_token.to_string(), entry.scope))
+    }
+
+    pub async fn is_redirect_uri_allowed(&self, client_id: &str, redirect_uri: &str) -> bool {
+        let data = self.state.read().await;
+        let Some(client) = data.oauth_clients.get(client_id) else {
+            return false;
+        };
+        client.redirect_uris.iter().any(|u| u == redirect_uri)
     }
 
     pub async fn list_oauth_clients(&self) -> Vec<OAuthClient> {

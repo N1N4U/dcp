@@ -509,6 +509,27 @@ async fn oauth_authorize_post(
     State(state): State<Arc<AppState>>,
     Form(form): Form<AuthorizeForm>,
 ) -> Response {
+    if !form.client_id.trim().is_empty()
+        && !state
+            .auth
+            .is_redirect_uri_allowed(&form.client_id, &form.redirect_uri)
+            .await
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Html(render_authorize_html(
+                &form.client_id,
+                &form.redirect_uri,
+                &form.state,
+                &form.code_challenge,
+                &form.code_challenge_method,
+                &form.scope,
+                Some("Unregistered or mismatched redirect_uri for this client."),
+            )),
+        )
+            .into_response();
+    }
+
     let authorized = if let Some(tok) = form.token.as_deref().filter(|s| !s.trim().is_empty()) {
         state.auth.validate_token(tok, None).await.is_some()
     } else if let (Some(u), Some(p)) = (form.username.as_deref(), form.password.as_deref()) {
@@ -702,6 +723,21 @@ fn unauthorized(headers: &HeaderMap, route_label: &str) -> Response {
     resp
 }
 
+fn html_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn render_authorize_html(
     client_id: &str,
     redirect_uri: &str,
@@ -711,16 +747,22 @@ fn render_authorize_html(
     scope: &str,
     error: Option<&str>,
 ) -> String {
+    let client_id = html_escape(client_id);
+    let redirect_uri = html_escape(redirect_uri);
+    let state = html_escape(state);
+    let code_challenge = html_escape(code_challenge);
+    let code_challenge_method = html_escape(code_challenge_method);
+    let scope = html_escape(scope);
     let err_html = error
-        .map(|e| format!(r#"<p style="color:#b91c1c;margin:0 0 12px">{e}</p>"#))
+        .map(|e| format!(r#"<p style="color:#f48771;margin:0 0 12px">{}</p>"#, html_escape(e)))
         .unwrap_or_default();
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Authorize DCP</title>
-<style>body{{font-family:system-ui,sans-serif;background:#0f1115;color:#e5e7eb;display:grid;place-items:center;min-height:100vh;margin:0}}
-form{{background:#171a21;border:1px solid #262b36;padding:24px;border-radius:10px;width:min(380px,92vw)}}
-input,button{{width:100%;box-sizing:border-box;padding:10px;border-radius:6px;margin:6px 0 12px;border:1px solid #303746;background:#0f1115;color:#fff}}
-button{{background:#2563eb;border:0;font-weight:600;cursor:pointer}}small{{color:#9ca3af}}</style></head>
+<style>body{{font-family:system-ui,sans-serif;background:#191919;color:#ececec;display:grid;place-items:center;min-height:100vh;margin:0}}
+form{{background:#1f1f1f;border:1px solid #2f2f2f;padding:24px;border-radius:12px;width:min(380px,92vw)}}
+input,button{{width:100%;box-sizing:border-box;padding:10px;border-radius:6px;margin:6px 0 12px;border:1px solid #3a3a3a;background:#141414;color:#fff}}
+button{{background:#0078d4;border:0;font-weight:600;cursor:pointer}}small{{color:#9e9e9e}}</style></head>
 <body><form method="post" action="/oauth/authorize">
 <h2 style="margin:0 0 6px">DCP — Authorize MCP Client</h2>
 <small>Device Control Protocol • Scope: {scope}</small>{err_html}
@@ -731,10 +773,8 @@ button{{background:#2563eb;border:0;font-weight:600;cursor:pointer}}small{{color
 <input type="hidden" name="code_challenge_method" value="{code_challenge_method}">
 <input type="hidden" name="scope" value="{scope}">
 <label>API Key</label><input type="password" name="token" placeholder="dcp-...">
-<label>Or Username</label><input type="text" name="username" placeholder="admin">
-<label>Password</label><input type="password" name="password">
 <button type="submit">Authorize</button>
-<small>Google & Discord OAuth buttons appear once configured in the dashboard.</small>
+<small>Enter a scoped or global dcp- API key to grant access.</small>
 </form></body></html>"#
     )
 }

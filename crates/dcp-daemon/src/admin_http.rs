@@ -1,7 +1,8 @@
 use crate::state::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Request, State},
     http::{header, StatusCode, Uri},
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
@@ -27,35 +28,82 @@ use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 struct UiAssets;
 
 pub fn build_ui_only_router() -> Router {
-    Router::new().fallback(static_handler)
+    Router::new().fallback(static_handler_bare)
 }
 
 pub fn build_admin_router(state: Arc<AppState>) -> Router {
+    let api_router = Router::new()
+        .route("/status", get(api_status))
+        .route("/config", get(api_get_config).put(api_put_config))
+        .route("/routes", get(api_list_routes).post(api_add_route))
+        .route("/routes/{slug}", delete(api_delete_route))
+        .route("/keys", get(api_list_keys).post(api_create_key))
+        .route("/keys/{id}", delete(api_revoke_key))
+        .route("/oauth/clients", get(api_oauth_clients))
+        .route("/tunnel", get(api_tunnel_status))
+        .route("/tunnel/configure", post(api_tunnel_configure))
+        .route("/tunnel/check-deps", post(api_check_deps))
+        .route("/tunnel/install-dep", post(api_install_dep))
+        .route("/tunnel/restart", post(api_restart_tunnel))
+        .route("/update/check", get(api_update_check))
+        .route("/update/download", post(api_update_download))
+        .route("/audit", get(api_audit))
+        .route("/events", get(api_events))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            require_admin_token,
+        ))
+        .with_state(Arc::clone(&state));
+
     Router::new()
-        .route("/api/status", get(api_status))
-        .route("/api/config", get(api_get_config).put(api_put_config))
-        .route("/api/routes", get(api_list_routes).post(api_add_route))
-        .route("/api/routes/{slug}", delete(api_delete_route))
-        .route("/api/keys", get(api_list_keys).post(api_create_key))
-        .route("/api/keys/{id}", delete(api_revoke_key))
-        .route("/api/oauth/clients", get(api_oauth_clients))
-        .route("/api/tunnel", get(api_tunnel_status))
-        .route("/api/tunnel/configure", post(api_tunnel_configure))
-        .route("/api/tunnel/check-deps", post(api_check_deps))
-        .route("/api/tunnel/install-dep", post(api_install_dep))
-        .route("/api/tunnel/restart", post(api_restart_tunnel))
-        .route("/api/update/check", get(api_update_check))
-        .route("/api/update/download", post(api_update_download))
-        .route("/api/audit", get(api_audit))
-        .route("/api/events", get(api_events))
-        .with_state(state)
+        .nest("/api", api_router)
         .fallback(static_handler)
+        .with_state(state)
 }
 
-async fn static_handler(uri: Uri) -> Response {
+async fn require_admin_token(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let expected = state.admin_token.as_bytes();
+    let from_header = req
+        .headers()
+        .get("x-dcp-admin")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
+    let from_bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(str::trim);
+    let from_query = req.uri().query().and_then(|q| {
+        q.split('&')
+            .find_map(|pair| pair.strip_prefix("admin_token="))
+    });
+
+    let provided = from_header.or(from_bearer).or(from_query).unwrap_or("");
+    let ok = provided.len() == expected.len()
+        && provided
+            .as_bytes()
+            .iter()
+            .zip(expected.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if !ok {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "ADMIN_AUTH_REQUIRED" })),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+async fn static_handler_bare(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let target = if path.is_empty() { "index.html" } else { path };
-
     if let Some(content) = UiAssets::get(target).or_else(|| UiAssets::get("index.html")) {
         let mime = mime_guess::from_path(if UiAssets::get(target).is_some() {
             target
@@ -63,6 +111,31 @@ async fn static_handler(uri: Uri) -> Response {
             "index.html"
         })
         .first_or_octet_stream();
+        return ([(header::CONTENT_TYPE, mime.as_ref())], content.data).into_response();
+    }
+    (StatusCode::NOT_FOUND, "UI bundle missing — build ui/").into_response()
+}
+
+async fn static_handler(State(state): State<Arc<AppState>>, uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let target = if path.is_empty() { "index.html" } else { path };
+    let is_html = target == "index.html" || UiAssets::get(target).is_none();
+
+    if let Some(content) = UiAssets::get(target).or_else(|| UiAssets::get("index.html")) {
+        if is_html {
+            let raw = String::from_utf8_lossy(&content.data);
+            let meta = format!(
+                r#"<meta name="dcp-admin-token" content="{}" /></head>"#,
+                state.admin_token
+            );
+            let injected = raw.replace("</head>", &meta);
+            return (
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                injected,
+            )
+                .into_response();
+        }
+        let mime = mime_guess::from_path(target).first_or_octet_stream();
         return ([(header::CONTENT_TYPE, mime.as_ref())], content.data).into_response();
     }
 

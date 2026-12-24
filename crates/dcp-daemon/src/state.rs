@@ -27,6 +27,8 @@ pub struct AppState {
     pub sessions: RwLock<HashMap<String, SessionInfo>>,
     pub events: broadcast::Sender<String>,
     pub sys: tokio::sync::Mutex<sysinfo::System>,
+    /// Random in-memory session token protecting Admin `/api/*` routes (never saved to disk).
+    pub admin_token: String,
     pub started_at: DateTime<Utc>,
 }
 
@@ -34,6 +36,7 @@ impl AppState {
     pub fn new(config_path: PathBuf, config: DcpConfig, auth: AuthStore) -> Arc<Self> {
         let audit = AuditLog::new(&config.data_dir);
         let (events, _) = broadcast::channel(128);
+        let admin_token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         Arc::new(Self {
             config_path,
             config: RwLock::new(config),
@@ -44,6 +47,7 @@ impl AppState {
             sessions: RwLock::new(HashMap::new()),
             events,
             sys: tokio::sync::Mutex::new(sysinfo::System::new()),
+            admin_token,
             started_at: Utc::now(),
         })
     }

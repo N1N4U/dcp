@@ -96,8 +96,13 @@ pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
         tool_def("tail_log", "Read the last N lines of a file efficiently.", json!({
             "type": "object", "properties": { "path": { "type": "string" }, "lines": { "type": "integer", "default": 100 } }, "required": ["path"]
         })),
-        tool_def("disk_usage", "Calculate total size of a directory.", json!({
-            "type": "object", "properties": { "path": { "type": "string", "default": "." } }
+        tool_def("disk_usage", "Fast native folder size summary with top-level breakdown (prefer this over PowerShell Get-ChildItem -Recurse).", json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "default": "." },
+                "max_depth": { "type": "integer", "description": "Optional recursion depth cap" },
+                "top_n": { "type": "integer", "default": 15, "description": "Return top N largest direct children" }
+            }
         })),
         // Git
         tool_def("git_status", "Show git status summary.", json!({ "type": "object", "properties": {} })),
@@ -122,12 +127,12 @@ pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
         tool_def("git_pull", "Pull from git remote.", json!({ "type": "object", "properties": {} })),
         tool_def("git_push", "Push to git remote.", json!({ "type": "object", "properties": {} })),
         // Shells & Execution
-        tool_def("run_command", "Execute a command in the default OS shell.", json!({
+        tool_def("run_command", "Execute a short command in the default OS shell. For long-running tasks (>30s), use start_process + read_process_output to avoid client timeouts.", json!({
             "type": "object",
             "properties": { "command": { "type": "string" }, "cwd": { "type": "string" }, "timeout_secs": { "type": "integer" } },
             "required": ["command"]
         })),
-        tool_def("run_shell", "Execute a command in an explicit shell (powershell, pwsh, cmd, bash, sh).", json!({
+        tool_def("run_shell", "Execute a short command in an explicit shell (powershell, pwsh, cmd, bash, sh). For long-running tasks (>30s), use start_process + read_process_output to avoid client timeouts.", json!({
             "type": "object",
             "properties": {
                 "shell": { "type": "string", "enum": ["powershell", "pwsh", "cmd", "bash", "sh"] },
@@ -161,9 +166,14 @@ pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
             "type": "object", "properties": { "notes": { "type": "string" } }, "required": ["notes"]
         })),
         // Background Processes & Dev Servers
-        tool_def("start_process", "Start a long-running background process (dev server, watcher, etc.).", json!({
+        tool_def("start_process", "Start a long-running background process (dev server, build, scan) and return immediately.", json!({
             "type": "object",
-            "properties": { "name": { "type": "string" }, "command": { "type": "string" }, "cwd": { "type": "string" } },
+            "properties": {
+                "name": { "type": "string" },
+                "command": { "type": "string" },
+                "cwd": { "type": "string" },
+                "restart": { "type": "boolean", "default": false }
+            },
             "required": ["name", "command"]
         })),
         tool_def("list_processes", "List DCP-managed background processes.", json!({ "type": "object", "properties": {} })),
@@ -186,8 +196,14 @@ pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
         tool_def("read_file_binary_b64", "Read a small binary file as base64 (max 2 MiB).", json!({
             "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
         })),
-        tool_def("download_file", "Download a URL directly to disk on the host.", json!({
-            "type": "object", "properties": { "url": { "type": "string" }, "dest": { "type": "string" } }, "required": ["url", "dest"]
+        tool_def("download_file", "Stream a URL directly to disk (http/https only, default cap 200 MiB).", json!({
+            "type": "object",
+            "properties": {
+                "url": { "type": "string" },
+                "dest": { "type": "string" },
+                "max_mb": { "type": "integer", "default": 200 }
+            },
+            "required": ["url", "dest"]
         })),
         tool_def("archive_create", "Create a .zip or .tar.gz archive from a file or folder.", json!({
             "type": "object", "properties": { "source": { "type": "string" }, "output": { "type": "string" } }, "required": ["source", "output"]
@@ -564,20 +580,62 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
         }
         "disk_usage" => {
             let p = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).map(|d| d as usize);
+            let top_n = args.get("top_n").and_then(|v| v.as_u64()).unwrap_or(15).min(100) as usize;
             let base = ctx.scope.resolve(p)?;
             let mut total: u64 = 0;
             let mut files: u64 = 0;
-            for entry in WalkBuilder::new(&base).hidden(false).build().flatten() {
-                if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                    total += entry.metadata().map(|m| m.len()).unwrap_or(0);
-                    files += 1;
+            let mut children: std::collections::HashMap<String, (u64, u64)> =
+                std::collections::HashMap::new();
+
+            let mut walker = WalkBuilder::new(&base);
+            walker.hidden(false).ignore(false).git_ignore(false).git_global(false);
+            if let Some(d) = max_depth {
+                walker.max_depth(Some(d));
+            }
+            for entry in walker.build().flatten() {
+                if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    continue;
+                }
+                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                total += sz;
+                files += 1;
+                if let Ok(rel) = entry.path().strip_prefix(&base) {
+                    if let Some(first) = rel.components().next() {
+                        let key = first.as_os_str().to_string_lossy().to_string();
+                        let e = children.entry(key).or_insert((0, 0));
+                        e.0 += sz;
+                        e.1 += 1;
+                    }
                 }
             }
+
+            let mut top: Vec<(String, u64, u64)> = children
+                .into_iter()
+                .map(|(k, (b, f))| (k, b, f))
+                .collect();
+            top.sort_by(|a, b| b.1.cmp(&a.1));
+            top.truncate(top_n);
+            let top_json: Vec<Value> = top
+                .into_iter()
+                .map(|(name, bytes, count)| {
+                    json!({
+                        "name": name,
+                        "bytes": bytes,
+                        "mb": ((bytes as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0,
+                        "gb": ((bytes as f64) / (1024.0 * 1024.0 * 1024.0) * 100.0).round() / 100.0,
+                        "files": count,
+                    })
+                })
+                .collect();
+
             serde_json::to_string_pretty(&json!({
                 "path": base.display().to_string(),
                 "files": files,
                 "total_bytes": total,
-                "total_mb": (total as f64) / (1024.0 * 1024.0),
+                "total_mb": ((total as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0,
+                "total_gb": ((total as f64) / (1024.0 * 1024.0 * 1024.0) * 100.0).round() / 100.0,
+                "top_children": top_json,
             }))?
         }
         // Git

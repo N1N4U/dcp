@@ -41,6 +41,10 @@ pub async fn start_process(ctx: &ToolContext, args: &Value) -> Result<String> {
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("missing 'name'"))?
         .to_string();
+    let restart = args
+        .get("restart")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let command = args
         .get("command")
         .and_then(|v| v.as_str())
@@ -80,7 +84,10 @@ pub async fn start_process(ctx: &ToolContext, args: &Value) -> Result<String> {
                 buf.push_str(&line);
                 buf.push('\n');
                 if buf.len() > MAX_PROC_LOG {
-                    let drain = buf.len() - MAX_PROC_LOG;
+                    let mut drain = buf.len() - MAX_PROC_LOG;
+                    while drain < buf.len() && !buf.is_char_boundary(drain) {
+                        drain += 1;
+                    }
                     buf.drain(..drain);
                 }
             }
@@ -96,7 +103,10 @@ pub async fn start_process(ctx: &ToolContext, args: &Value) -> Result<String> {
                 buf.push_str(&line);
                 buf.push('\n');
                 if buf.len() > MAX_PROC_LOG {
-                    let drain = buf.len() - MAX_PROC_LOG;
+                    let mut drain = buf.len() - MAX_PROC_LOG;
+                    while drain < buf.len() && !buf.is_char_boundary(drain) {
+                        drain += 1;
+                    }
                     buf.drain(..drain);
                 }
             }
@@ -104,8 +114,20 @@ pub async fn start_process(ctx: &ToolContext, args: &Value) -> Result<String> {
     }
 
     let mut map = registry().lock().await;
-    if let Some(mut old) = map.remove(&name) {
-        let _ = old.child.kill().await;
+    if let Some(existing) = map.get_mut(&name) {
+        let still_running = existing.child.try_wait().ok().flatten().is_none();
+        if still_running && !restart {
+            let _ = child.kill().await;
+            return Err(anyhow!(
+                "process '{name}' is already running (pid={:?}). Pass restart: true to replace it.",
+                existing.pid
+            ));
+        }
+        if let Some(old_pid) = existing.pid {
+            kill_process_tree(old_pid).await;
+        }
+        let _ = existing.child.kill().await;
+        map.remove(&name);
     }
     map.insert(
         name.clone(),
@@ -163,8 +185,27 @@ pub async fn stop_process(args: &Value) -> Result<String> {
     let Some(mut p) = map.remove(name) else {
         return Err(anyhow!("process '{name}' not found"));
     };
+    if let Some(pid) = p.pid {
+        kill_process_tree(pid).await;
+    }
     let _ = p.child.kill().await;
     Ok(format!("Stopped process '{name}'"))
+}
+
+async fn kill_process_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_console(&mut cmd);
+        let _ = cmd.status().await;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
 }
 
 pub async fn list_listening_ports() -> Result<String> {
@@ -305,24 +346,80 @@ pub async fn read_file_binary_b64(ctx: &ToolContext, args: &Value) -> Result<Str
 }
 
 pub async fn download_file(ctx: &ToolContext, args: &Value) -> Result<String> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+
     let url = args
         .get("url")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("missing 'url'"))?;
+    let max_mb = args
+        .get("max_mb")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(200)
+        .clamp(1, 1024);
+    let max_bytes = max_mb * 1024 * 1024;
+
+    let parsed = reqwest::Url::parse(url).map_err(|e| anyhow!("invalid URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(anyhow!("only http:// and https:// URLs are allowed"));
+    }
+    if let Some(host) = parsed.host_str() {
+        let h = host.to_lowercase();
+        let allow_loopback = ctx.sensitive_mode == SensitiveMode::Idc;
+        if !allow_loopback
+            && (h == "localhost"
+                || h == "127.0.0.1"
+                || h == "::1"
+                || h == "[::1]"
+                || h == "0.0.0.0"
+                || h == "169.254.169.254")
+        {
+            return Err(anyhow!(
+                "downloading from loopback/metadata host '{host}' is blocked in strict mode"
+            ));
+        }
+    }
+
     let dest = ctx.scope.resolve(
         args.get("dest")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("missing 'dest'"))?,
     )?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()?;
-    let bytes = client.get(url).send().await?.bytes().await?;
     if let Some(parent) = dest.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::write(&dest, &bytes).await?;
-    Ok(format!("Downloaded {} bytes -> {}", bytes.len(), dest.display()))
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .build()?;
+    let resp = client.get(parsed).send().await?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("HTTP {}", resp.status()));
+    }
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes {
+            return Err(anyhow!(
+                "file size ({len} bytes) exceeds limit of {max_mb} MiB"
+            ));
+        }
+    }
+
+    let mut file = tokio::fs::File::create(&dest).await?;
+    let mut stream = resp.bytes_stream();
+    let mut written: u64 = 0;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        written = written.saturating_add(chunk.len() as u64);
+        if written > max_bytes {
+            drop(file);
+            let _ = tokio::fs::remove_file(&dest).await;
+            return Err(anyhow!("download exceeded limit of {max_mb} MiB"));
+        }
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    Ok(format!("Downloaded {written} bytes -> {}", dest.display()))
 }
 
 pub async fn archive_create(ctx: &ToolContext, args: &Value) -> Result<String> {
@@ -399,9 +496,19 @@ pub async fn open_path_or_url(args: &Value) -> Result<String> {
         .get("target")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("missing 'target'"))?;
+    if target.contains('\0') {
+        return Err(anyhow!("invalid target"));
+    }
     let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", "", target]);
+        // Use Start-Process with single-quoted escaping to avoid cmd.exe `&` injection.
+        let safe = target.replace('\'', "''");
+        let mut c = Command::new("powershell");
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("Start-Process -FilePath '{safe}'"),
+        ]);
         c
     } else if cfg!(target_os = "macos") {
         let mut c = Command::new("open");
@@ -483,14 +590,12 @@ pub async fn send_notification(args: &Value) -> Result<String> {
         c.args(["-NoProfile", "-Command", &script]);
         c
     } else if cfg!(target_os = "macos") {
+        let esc_msg = message.replace('\\', "\\\\").replace('"', "\\\"");
+        let esc_title = title.replace('\\', "\\\\").replace('"', "\\\"");
         let mut c = Command::new("osascript");
         c.args([
             "-e",
-            &format!(
-                "display notification \"{}\" with title \"{}\"",
-                message.replace('"', "'"),
-                title.replace('"', "'")
-            ),
+            &format!("display notification \"{esc_msg}\" with title \"{esc_title}\""),
         ]);
         c
     } else {
@@ -514,25 +619,35 @@ pub async fn take_screenshot(ctx: &ToolContext, args: &Value) -> Result<String> 
     let dest = shot_dir.join(&filename);
     let dest_s = dest.display().to_string();
 
-    let mut cmd = if cfg!(windows) {
+    let out = if cfg!(windows) {
         let ps = format!(
             "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size); $bmp.Save('{}',[System.Drawing.Imaging.ImageFormat]::Png); $g.Dispose(); $bmp.Dispose()",
             dest_s.replace('\'', "''")
         );
         let mut c = Command::new("powershell");
         c.args(["-NoProfile", "-Command", &ps]);
-        c
+        hide_console(&mut c);
+        c.output().await?
     } else if cfg!(target_os = "macos") {
         let mut c = Command::new("screencapture");
         c.args(["-x", &dest_s]);
-        c
+        hide_console(&mut c);
+        c.output().await?
     } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", &format!("grim '{dest_s}' 2>/dev/null || scrot '{dest_s}'")]);
-        c
+        // Invoke grim or scrot directly without shell interpolation.
+        let mut grim = Command::new("grim");
+        grim.arg(&dest_s);
+        hide_console(&mut grim);
+        match grim.output().await {
+            Ok(o) if o.status.success() => o,
+            _ => {
+                let mut scrot = Command::new("scrot");
+                scrot.arg(&dest_s);
+                hide_console(&mut scrot);
+                scrot.output().await?
+            }
+        }
     };
-    hide_console(&mut cmd);
-    let out = cmd.output().await?;
     if !out.status.success() || !dest.exists() {
         return Err(anyhow!(
             "screenshot failed (requires desktop session): {}",
@@ -600,21 +715,38 @@ pub async fn service_status(args: &Value) -> Result<String> {
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("missing 'name'"))?;
-    let mut cmd = if cfg!(windows) {
+    if name.trim().is_empty() || name.contains('\0') {
+        return Err(anyhow!("invalid service name"));
+    }
+    let out = if cfg!(windows) {
         let mut c = Command::new("sc");
         c.args(["query", name]);
-        c
+        hide_console(&mut c);
+        c.output().await?
     } else {
-        let mut c = Command::new("sh");
-        c.args([
-            "-c",
-            &format!("systemctl status {name} --no-pager 2>/dev/null || rc-service {name} status 2>/dev/null"),
-        ]);
-        c
+        // Invoke systemctl / rc-service directly without `sh -c` interpolation.
+        let mut sysctl = Command::new("systemctl");
+        sysctl.args(["status", name, "--no-pager"]);
+        hide_console(&mut sysctl);
+        match sysctl.output().await {
+            Ok(o) => o,
+            Err(_) => {
+                let mut rc = Command::new("rc-service");
+                rc.args([name, "status"]);
+                hide_console(&mut rc);
+                rc.output().await?
+            }
+        }
     };
-    hide_console(&mut cmd);
-    let out = cmd.output().await?;
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !err.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&err);
+    }
+    Ok(text)
 }
 
 pub async fn bridge_status(ctx: &ToolContext) -> Result<String> {

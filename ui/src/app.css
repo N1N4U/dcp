@@ -58,12 +58,16 @@ body,
 /* Far-left Icon Rail */
 .rail {
   background: var(--rail);
-  border-right: 1px solid var(--line);
+  border: 1px solid var(--line);
+  border-left: none;
+  border-radius: 0 12px 12px 0;
+  margin: 8px 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
   padding: 12px 0;
+  overflow: hidden;
 }
 
 .rail-stack {

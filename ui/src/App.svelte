@@ -1,6 +1,15 @@
 <script>
   import { onMount } from "svelte";
 
+  const ADMIN_TOKEN =
+    document.querySelector('meta[name="dcp-admin-token"]')?.getAttribute("content") ?? "";
+
+  function apiFetch(url, options = {}) {
+    const headers = { ...(options.headers ?? {}) };
+    if (ADMIN_TOKEN) headers["x-dcp-admin"] = ADMIN_TOKEN;
+    return fetch(url, { ...options, headers });
+  }
+
   // Exact tunnel order: Local -> ngrok -> trycloudflare -> Cloudflared
   const FLOWS = [
     { id: "local", short: "Local", label: "Local / LAN", badge: "offline", desc: "Direct localhost or LAN access.", dep: null },
@@ -92,11 +101,11 @@
   async function refresh() {
     try {
       const [s, t, r, k, a] = await Promise.all([
-        fetch("/api/status").then((res) => res.json()),
-        fetch("/api/tunnel").then((res) => res.json()),
-        fetch("/api/routes").then((res) => res.json()),
-        fetch("/api/keys").then((res) => res.json()),
-        fetch("/api/audit").then((res) => res.json()),
+        apiFetch("/api/status").then((res) => res.json()),
+        apiFetch("/api/tunnel").then((res) => res.json()),
+        apiFetch("/api/routes").then((res) => res.json()),
+        apiFetch("/api/keys").then((res) => res.json()),
+        apiFetch("/api/audit").then((res) => res.json()),
       ]);
       status = s;
       tunnelInfo = t;
@@ -114,12 +123,12 @@
   }
 
   async function checkDeps() {
-    deps = await fetch("/api/tunnel/check-deps", { method: "POST" }).then((r) => r.json());
+    deps = await apiFetch("/api/tunnel/check-deps", { method: "POST" }).then((r) => r.json());
   }
 
   async function installDep(name) {
     installMsg = `Installing ${name}...`;
-    const res = await fetch("/api/tunnel/install-dep", {
+    const res = await apiFetch("/api/tunnel/install-dep", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name }),
@@ -131,7 +140,7 @@
   async function checkUpdate() {
     updateBusy = true;
     try {
-      updateInfo = await fetch("/api/update/check").then((r) => r.json());
+      updateInfo = await apiFetch("/api/update/check").then((r) => r.json());
     } finally {
       updateBusy = false;
     }
@@ -140,7 +149,7 @@
   async function downloadUpdate() {
     updateBusy = true;
     try {
-      const res = await fetch("/api/update/download", { method: "POST" }).then((r) => r.json());
+      const res = await apiFetch("/api/update/download", { method: "POST" }).then((r) => r.json());
       notice = res.ok ? `Downloaded & verified: ${res.path}` : `Update error: ${res.error}`;
     } finally {
       updateBusy = false;
@@ -150,7 +159,7 @@
   async function saveTunnel(e) {
     e?.preventDefault();
     notice = "Applying...";
-    const res = await fetch("/api/tunnel/configure", {
+    const res = await apiFetch("/api/tunnel/configure", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -171,7 +180,7 @@
 
   async function switchModeQuick(mode) {
     selectedMode = mode;
-    await fetch("/api/tunnel/configure", {
+    await apiFetch("/api/tunnel/configure", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ mode, restart: true }),
@@ -180,14 +189,14 @@
   }
 
   async function restartTunnel() {
-    await fetch("/api/tunnel/restart", { method: "POST" });
+    await apiFetch("/api/tunnel/restart", { method: "POST" });
     await refresh();
   }
 
   async function addRoute(e) {
     e.preventDefault();
     if (!slug.trim() || !routePath.trim()) return;
-    await fetch("/api/routes", {
+    await apiFetch("/api/routes", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ slug: slug.trim(), path: routePath.trim(), read_only: readOnly }),
@@ -200,14 +209,14 @@
   }
 
   async function removeRoute(target) {
-    await fetch(`/api/routes/${encodeURIComponent(target)}`, { method: "DELETE" });
+    await apiFetch(`/api/routes/${encodeURIComponent(target)}`, { method: "DELETE" });
     if (selectedEp === target) selectedEp = "global";
     await refresh();
   }
 
   async function createKey(e) {
     e.preventDefault();
-    const res = await fetch("/api/keys", {
+    const res = await apiFetch("/api/keys", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ label: keyLabel.trim(), scope: keyScope.trim(), ttl: keyTtl }),
@@ -217,12 +226,12 @@
   }
 
   async function revokeKey(id) {
-    await fetch(`/api/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
+    await apiFetch(`/api/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
     await refresh();
   }
 
   async function updateConfig(patch) {
-    await fetch("/api/config", {
+    await apiFetch("/api/config", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
@@ -239,7 +248,10 @@
   onMount(() => {
     refresh();
     checkDeps();
-    const es = new EventSource("/api/events");
+    const evUrl = ADMIN_TOKEN
+      ? `/api/events?admin_token=${encodeURIComponent(ADMIN_TOKEN)}`
+      : "/api/events";
+    const es = new EventSource(evUrl);
     es.onmessage = (ev) => {
       if (typeof ev.data === "string" && (ev.data.startsWith("tool:") || ev.data.startsWith("mcp_init:"))) {
         triggerFlow();
@@ -248,7 +260,7 @@
     };
     const iv = setInterval(async () => {
       try {
-        status = await fetch("/api/status").then((res) => res.json());
+        status = await apiFetch("/api/status").then((res) => res.json());
       } catch {
         // ignore transient error
       }
@@ -354,7 +366,7 @@
       </div>
       <div class="row">
         {#if activeTab === "endpoints"}
-          <button class="btn" onclick={() => copy(activeFullUrl, "top")}>{copied === "top" ? "Copied" : "Copy URL"}</button>
+          <button class="btn" onclick={() => (dialog = "copy")}>Copy URL</button>
           <button class="btn-primary" onclick={() => (dialog = "route")}>+ Route</button>
         {:else if activeTab === "keys"}
           <button class="btn-primary" onclick={() => { newKey = ""; dialog = "key"; }}>+ New Key</button>
@@ -719,6 +731,79 @@
       <div class="row" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
         <button class="btn" onclick={() => { activeTab = "keys"; dialog = null; }}>Keys (dcp-)</button>
         <button class="btn" onclick={() => { activeTab = "audit"; dialog = null; }}>Logs</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if dialog === "copy"}
+  <div class="modal-backdrop" onclick={() => (dialog = null)} role="presentation">
+    <div class="modal-card" style="width:min(520px,100%)" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1">
+      <div class="modal-head">
+        <div class="modal-title">
+          <img src="/logo.png" alt="DCP" style="width:22px;height:22px" />
+          <div>
+            <h3>Connect AI Client</h3>
+            <div class="modal-sub mono">{activeEpLabel}</div>
+          </div>
+        </div>
+        <button class="icon-btn" onclick={() => (dialog = null)} aria-label="Close">✕</button>
+      </div>
+
+      <div class="modal-block">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <div style="color:#fff;font-weight:500">Gemini Web (OAuth)</div>
+            <div class="muted" style="font-size:11px">Paste endpoint only — authorize with your dcp- key</div>
+          </div>
+          <button class="btn" onclick={() => copy(activeFullUrl, "c-gw")}>{copied === "c-gw" ? "Copied" : "Copy"}</button>
+        </div>
+        <pre class="audit-pre" style="padding:7px 10px">{activeFullUrl}</pre>
+      </div>
+
+      <div class="modal-block">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <div style="color:#fff;font-weight:500">Claude / ChatGPT (URL + API key)</div>
+            <div class="muted" style="font-size:11px">{newKey ? "Auto-filled with your newly created key" : "Replace dcp-YOUR_KEY with your saved key"}</div>
+          </div>
+          <button class="btn" onclick={() => copy(`${activeFullUrl}?access_token=${newKey || "dcp-YOUR_KEY"}`, "c-cl")}>{copied === "c-cl" ? "Copied" : "Copy"}</button>
+        </div>
+        <pre class="audit-pre" style="padding:7px 10px">{activeFullUrl}?access_token={newKey || "dcp-YOUR_KEY"}</pre>
+      </div>
+
+      <div class="modal-block">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <div style="color:#fff;font-weight:500">Gemini CLI / Bearer JSON</div>
+            <div class="muted" style="font-size:11px">For ~/.gemini/settings.json or header-capable clients</div>
+          </div>
+          <button
+            class="btn"
+            onclick={() =>
+              copy(
+                JSON.stringify(
+                  {
+                    mcpServers: {
+                      dcp: {
+                        httpUrl: activeFullUrl,
+                        headers: { Authorization: `Bearer ${newKey || "dcp-YOUR_KEY"}` },
+                      },
+                    },
+                  },
+                  null,
+                  2
+                ),
+                "c-cli"
+              )
+            }
+          >{copied === "c-cli" ? "Copied" : "Copy JSON"}</button>
+        </div>
+      </div>
+
+      <div class="row" style="justify-content:space-between">
+        <button class="btn" onclick={() => { keyScope = selectedEp === "global" ? "*" : `d/${selectedEp}`; dialog = "key"; }}>+ Create Key for This Route</button>
+        <button class="btn-primary" onclick={() => (dialog = null)}>Done</button>
       </div>
     </div>
   </div>
