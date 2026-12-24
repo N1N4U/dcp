@@ -66,6 +66,9 @@ enum Commands {
         /// Download and verify SHA-256 into data_dir/updates
         #[arg(long)]
         download: bool,
+        /// Check, download, verify SHA-256, and silently install if newer (returns exit 10 when updating)
+        #[arg(long)]
+        auto_install: bool,
     },
 }
 
@@ -238,7 +241,10 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Update { download } => {
+        Commands::Update {
+            download,
+            auto_install,
+        } => {
             let check = updater::check_for_update().await?;
             println!("Current : {}", check.current_version);
             println!("Latest  : {} ({})", check.latest_version, check.tag);
@@ -246,13 +252,22 @@ async fn main() -> Result<()> {
             if let Some(asset) = &check.asset {
                 println!("URL     : {}", asset.url);
                 println!("SHA-256 : {}", asset.sha256);
-                if download {
+                if (download || auto_install) && (!auto_install || check.update_available) {
                     let filename = asset.url.rsplit('/').next().unwrap_or("dcp-update.bin");
                     let dest = cfg.data_dir.join("updates").join(filename);
                     println!("Downloading & verifying...");
                     let verified = updater::download_and_verify(asset, &dest).await?;
                     println!("Verified SHA-256: {verified}");
                     println!("Saved to: {}", dest.display());
+                    #[cfg(windows)]
+                    if auto_install && dest.extension().and_then(|s| s.to_str()) == Some("exe") {
+                        use std::os::windows::process::CommandExt;
+                        let _ = std::process::Command::new(&dest)
+                            .args(["/SILENT"])
+                            .creation_flags(0x0000_0008)
+                            .spawn();
+                        std::process::exit(10);
+                    }
                 }
             } else {
                 println!("No release artifact found for {}", check.platform_key);

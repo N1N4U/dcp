@@ -52,6 +52,18 @@ impl AppState {
         })
     }
 
+    pub async fn stop_tunnel(&self) {
+        if let Some(prev) = self.tunnel_shutdown.write().await.take() {
+            let _ = prev.send(true);
+        }
+        let mut s = self.tunnel_status.write().await;
+        s.connected = false;
+        s.last_error = Some("Stopped by user".into());
+        s.updated_at = Utc::now();
+        drop(s);
+        let _ = self.events.send("tunnel_stopped".to_string());
+    }
+
     pub async fn restart_tunnel(&self) {
         if let Some(prev) = self.tunnel_shutdown.write().await.take() {
             let _ = prev.send(true);

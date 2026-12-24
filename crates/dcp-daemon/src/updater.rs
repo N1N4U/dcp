@@ -60,12 +60,27 @@ pub async fn fetch_manifest() -> Result<LatestManifest> {
     Ok(resp.json::<LatestManifest>().await?)
 }
 
+pub fn current_version() -> String {
+    let base = env!("CARGO_PKG_VERSION");
+    let sha = env!("DCP_BUILD_SHA");
+    if sha.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}-dev+{sha}")
+    }
+}
+
 pub async fn check_for_update() -> Result<UpdateCheckResult> {
     let manifest = fetch_manifest().await?;
-    let current = env!("CARGO_PKG_VERSION").to_string();
+    let current = current_version();
     let platform_key = current_platform_key().to_string();
     let asset = manifest.platforms.get(&platform_key).cloned();
-    let update_available = manifest.version != current;
+    // Treat identical version OR identical short commit SHA as up to date.
+    let same_sha = {
+        let sha = env!("DCP_BUILD_SHA");
+        !sha.is_empty() && manifest.version.ends_with(sha)
+    };
+    let update_available = manifest.version != current && !same_sha;
 
     Ok(UpdateCheckResult {
         current_version: current,

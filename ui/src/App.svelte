@@ -20,9 +20,10 @@
 
   let activeTab = $state("endpoints");
   let selectedEp = $state("global");
-  let dialog = $state(null); // null | "control" | "route" | "key"
+  let dialog = $state(null); // null | "copy" | "route" | "key"
   let flowing = $state(false);
   let flowTimer = null;
+  let tunnelBusy = $state(false);
 
   function triggerFlow() {
     flowing = false;
@@ -188,9 +189,24 @@
     await refresh();
   }
 
+  async function stopTunnel() {
+    tunnelBusy = true;
+    try {
+      await apiFetch("/api/tunnel/stop", { method: "POST" });
+      await refresh();
+    } finally {
+      tunnelBusy = false;
+    }
+  }
+
   async function restartTunnel() {
-    await apiFetch("/api/tunnel/restart", { method: "POST" });
-    await refresh();
+    tunnelBusy = true;
+    try {
+      await apiFetch("/api/tunnel/restart", { method: "POST" });
+      await refresh();
+    } finally {
+      tunnelBusy = false;
+    }
   }
 
   async function addRoute(e) {
@@ -248,6 +264,7 @@
   onMount(() => {
     refresh();
     checkDeps();
+    checkUpdate();
     const evUrl = ADMIN_TOKEN
       ? `/api/events?admin_token=${encodeURIComponent(ADMIN_TOKEN)}`
       : "/api/events";
@@ -265,9 +282,11 @@
         // ignore transient error
       }
     }, 1000);
+    const updateIv = setInterval(checkUpdate, 5 * 60 * 1000);
     return () => {
       es.close();
       clearInterval(iv);
+      clearInterval(updateIv);
     };
   });
 </script>
@@ -276,13 +295,10 @@
   <!-- Far-left Icon Rail -->
   <aside class="rail">
     <div class="rail-stack">
-      <button class="rail-logo" title="Quick Control" onclick={() => (dialog = "control")}>
+      <button class="rail-logo" title="Endpoints" onclick={() => (activeTab = "endpoints")}>
         <img src="/logo.png" alt="DCP" />
       </button>
 
-      <button class="rail-btn {activeTab === 'endpoints' ? 'active' : ''}" title="Endpoints" onclick={() => (activeTab = "endpoints")}>
-        <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1" /><rect x="3" y="14" width="18" height="6" rx="1" /><circle cx="7" cy="7" r="1" /><circle cx="7" cy="17" r="1" /></svg>
-      </button>
       <button class="rail-btn {activeTab === 'tunnels' ? 'active' : ''}" title="Tunnels" onclick={() => (activeTab = "tunnels")}>
         <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="19" r="2.5" /><circle cx="19" cy="19" r="2.5" /><path d="M12 7.5V12m0 0L6.5 17M12 12l5.5 5" /></svg>
       </button>
@@ -340,12 +356,17 @@
       </div>
     </div>
 
-    <!-- Bottom-left rectangular status card (opens Concept C compact dialog) -->
+    <!-- Bottom-left update button + rectangular status card -->
     <div class="pane-foot">
+      {#if updateInfo?.update_available && updateInfo?.asset}
+        <button class="btn-primary update-pill" disabled={updateBusy} onclick={downloadUpdate}>
+          {updateBusy ? "Updating..." : "Install Update"}
+        </button>
+      {/if}
       <button
         class="status-rect {status?.tunnel.connected ? '' : 'warn'}"
-        title="Open Quick Control"
-        onclick={() => (dialog = "control")}
+        title="Go to Endpoints"
+        onclick={() => (activeTab = "endpoints")}
       >
         <span class="s-dot"></span>
         <span>
@@ -366,11 +387,27 @@
       </div>
       <div class="row">
         {#if activeTab === "endpoints"}
+          <button
+            class="btn"
+            disabled={tunnelBusy}
+            onclick={() => (status?.tunnel.connected ? stopTunnel() : restartTunnel())}
+          >
+            {status?.tunnel.connected ? "Stop" : "Start"}
+          </button>
+          <button class="btn" disabled={tunnelBusy} onclick={restartTunnel}>Restart</button>
           <button class="btn" onclick={() => (dialog = "copy")}>Copy URL</button>
           <button class="btn-primary" onclick={() => (dialog = "route")}>+ Route</button>
         {:else if activeTab === "keys"}
           <button class="btn-primary" onclick={() => { newKey = ""; dialog = "key"; }}>+ New Key</button>
         {:else if activeTab === "tunnels"}
+          <button
+            class="btn"
+            disabled={tunnelBusy}
+            onclick={() => (status?.tunnel.connected ? stopTunnel() : restartTunnel())}
+          >
+            {status?.tunnel.connected ? "Stop" : "Start"}
+          </button>
+          <button class="btn" disabled={tunnelBusy} onclick={restartTunnel}>Restart</button>
           <button class="btn" onclick={checkDeps}>Check CLI</button>
         {:else if activeTab === "audit"}
           <button class="btn" onclick={refresh}>Refresh</button>
@@ -569,13 +606,13 @@
               <div class="muted" style="padding:18px">No API keys created yet.</div>
             {:else}
               <table>
-                <thead><tr><th>Prefix</th><th>Label</th><th>Scope</th><th></th></tr></thead>
+                <thead><tr><th>Name</th><th>Scope</th><th>Prefix</th><th></th></tr></thead>
                 <tbody>
                   {#each keys as k}
                     <tr>
-                      <td class="mono" style="color:#fff">{k.prefix}…</td>
-                      <td>{k.label}</td>
+                      <td style="color:#fff;font-weight:500">{k.label}</td>
                       <td class="mono muted">{k.scope}</td>
+                      <td class="mono muted">{k.prefix}…</td>
                       <td style="text-align:right">
                         <button class="btn-danger" onclick={() => revokeKey(k.id)}>Revoke</button>
                       </td>
@@ -694,48 +731,6 @@
 </div>
 
 <!-- Concept C — Compact Dialogs -->
-{#if dialog === "control"}
-  <div class="modal-backdrop" onclick={() => (dialog = null)} role="presentation">
-    <div class="modal-card" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1">
-      <div class="modal-head">
-        <div class="modal-title">
-          <img src="/logo.png" alt="DCP" style="width:26px;height:26px" />
-          <div>
-            <h3>DCP</h3>
-            <div class="modal-sub">Device Control Protocol</div>
-          </div>
-        </div>
-        <button class="icon-btn" onclick={() => (dialog = null)} aria-label="Close">✕</button>
-      </div>
-
-      <div class="modal-block">
-        <div class="row" style="justify-content:space-between">
-          <div class="row">
-            <span class="s-dot" style="width:8px;height:8px;border-radius:999px;background:{status?.tunnel.connected ? '#3fb950' : '#d29922'}"></span>
-            <strong style="color:#fff">{status?.tunnel.connected ? "Connected" : "Reconnecting"} · {tunnelShortLabel}</strong>
-          </div>
-          <button class="btn" onclick={restartTunnel}>Restart</button>
-        </div>
-        <div class="row" style="justify-content:space-between;border-top:1px solid #282830;padding-top:10px">
-          <span class="mono" style="color:#e4e4e7;word-break:break-all">{baseUrl}</span>
-          <button class="btn" onclick={() => copy(baseUrl, "dlg")}>{copied === "dlg" ? "Copied" : "Copy"}</button>
-        </div>
-      </div>
-
-      <div class="chip-bar">
-        {#each FLOWS as f}
-          <button class={status?.tunnel.mode === f.id ? "active" : ""} onclick={() => switchModeQuick(f.id)}>{f.short}</button>
-        {/each}
-      </div>
-
-      <div class="row" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-        <button class="btn" onclick={() => { activeTab = "keys"; dialog = null; }}>Keys (dcp-)</button>
-        <button class="btn" onclick={() => { activeTab = "audit"; dialog = null; }}>Logs</button>
-      </div>
-    </div>
-  </div>
-{/if}
-
 {#if dialog === "copy"}
   <div class="modal-backdrop" onclick={() => (dialog = null)} role="presentation">
     <div class="modal-card" style="width:min(520px,100%)" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1">

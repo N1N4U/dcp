@@ -22,9 +22,9 @@ fn daemon_is_running() -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
 }
 
-fn ensure_daemon_started() {
+fn ensure_daemon_started() -> bool {
     if daemon_is_running() {
-        return;
+        return true;
     }
 
     let sibling = std::env::current_exe()
@@ -43,6 +43,24 @@ fn ensure_daemon_started() {
     let bin = sibling
         .map(|p| p.into_os_string())
         .unwrap_or_else(|| if cfg!(windows) { "dcp-core.exe".into() } else { "dcp-core".into() });
+
+    // Check for update on startup before launching daemon & UI.
+    // Exit code 10 means installer was launched silently and will reopen dcp.exe.
+    let mut upd = Command::new(&bin);
+    upd.args(["update", "--auto-install"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        upd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    if let Ok(status) = upd.status() {
+        if status.code() == Some(10) {
+            return false;
+        }
+    }
 
     let mut cmd = Command::new(bin);
     cmd.arg("start")
@@ -63,6 +81,7 @@ fn ensure_daemon_started() {
         }
         std::thread::sleep(Duration::from_millis(150));
     }
+    true
 }
 
 fn fire_api_post(path: &str, json_body: &str) {
@@ -98,7 +117,9 @@ fn stop_daemon_processes() {
 }
 
 fn main() {
-    ensure_daemon_started();
+    if !ensure_daemon_started() {
+        return;
+    }
 
     tauri::Builder::default()
         .setup(|app| {

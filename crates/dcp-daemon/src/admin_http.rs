@@ -44,6 +44,7 @@ pub fn build_admin_router(state: Arc<AppState>) -> Router {
         .route("/tunnel/configure", post(api_tunnel_configure))
         .route("/tunnel/check-deps", post(api_check_deps))
         .route("/tunnel/install-dep", post(api_install_dep))
+        .route("/tunnel/stop", post(api_stop_tunnel))
         .route("/tunnel/restart", post(api_restart_tunnel))
         .route("/update/check", get(api_update_check))
         .route("/update/download", post(api_update_download))
@@ -549,6 +550,11 @@ async fn api_update_download(State(state): State<Arc<AppState>>) -> Response {
         )
             .into_response(),
     }
+}
+
+async fn api_stop_tunnel(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    state.stop_tunnel().await;
+    Json(json!({ "ok": true }))
 }
 
 async fn api_restart_tunnel(State(state): State<Arc<AppState>>) -> impl IntoResponse {

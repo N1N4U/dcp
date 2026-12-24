@@ -52,8 +52,9 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DCP"; ValueData: """{app}\dcp.exe"""; Tasks: autostart
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Parameters: "init --admin-port {code:GetAdminPort} --mcp-port {code:GetMcpPort} --tunnel {code:GetTunnelMode}"; Flags: runhidden waituntilterminated
+Filename: "{app}\{#AppExeName}"; Parameters: "init --admin-port {code:GetAdminPort} --mcp-port {code:GetMcpPort} --tunnel {code:GetTunnelMode}"; Flags: runhidden waituntilterminated; Check: ConfigMissing
 Filename: "{app}\dcp.exe"; Description: "Open DCP"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\dcp.exe"; Flags: nowait; Check: WizardSilent
 
 [Code]
 var
@@ -107,6 +108,11 @@ begin
   else
     Result := 'local';
   end;
+end;
+
+function ConfigMissing(): Boolean;
+begin
+  Result := not FileExists(ExpandConstant('{userappdata}\dcp\config.toml'));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
