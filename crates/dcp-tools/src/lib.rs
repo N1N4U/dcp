@@ -12,6 +12,7 @@ use regex::RegexBuilder;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 use sysinfo::{Disks, Pid, System};
 use tokio::process::Command;
@@ -40,10 +41,58 @@ enum ToolRisk {
     System,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostReq {
+    Any,
+    Gui,
+    Docker,
+    Db,
+}
+
 struct ToolSpec {
     name: &'static str,
     risk: ToolRisk,
+    req: HostReq,
     def: Value,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HostCaps {
+    has_gui: bool,
+    has_docker: bool,
+    has_db: bool,
+}
+
+fn bin_exists(name: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let exts: &[&str] = if cfg!(windows) {
+        &["", ".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    for dir in std::env::split_paths(&path_var) {
+        for ext in exts {
+            let candidate = dir.join(format!("{name}{ext}"));
+            if candidate.is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn host_caps() -> HostCaps {
+    static CAPS: OnceLock<HostCaps> = OnceLock::new();
+    *CAPS.get_or_init(|| HostCaps {
+        has_gui: cfg!(windows)
+            || cfg!(target_os = "macos")
+            || std::env::var_os("DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        has_docker: bin_exists("docker") || bin_exists("podman"),
+        has_db: bin_exists("sqlite3") || bin_exists("psql") || bin_exists("redis-cli"),
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -60,125 +109,75 @@ pub struct ToolContext {
 const CODING_PROFILE: &[&str] = &[
     "read_file",
     "read_files",
-    "create_file",
-    "edit_file",
     "apply_patch",
-    "list_directory",
-    "search_file",
-    "glob_files",
-    "run_command",
+    "fs_write",
+    "fs_find",
+    "run",
     "git_read",
     "git_write",
-    "get_project_context",
-    "update_project_context",
+    "context",
 ];
 
-const OPS_EXTRA: &[&str] = &[
-    "docker",
+const OPS_PROFILE: &[&str] = &[
+    "read_file",
+    "read_files",
+    "apply_patch",
+    "fs_write",
+    "fs_find",
+    "run",
+    "proc",
+    "sys",
+    "transfer",
+    "git_read",
+    "git_write",
+    "context",
+    "bridge",
     "net",
-    "start_process",
-    "list_processes",
-    "read_process_output",
-    "stop_process",
-    "list_listening_ports",
-    "service_status",
-    "detect_toolchains",
-    "run_tests",
-    "run_diagnostics",
-    "disk_usage",
-    "tail_log",
-    "list_drives",
-    "get_system_stats",
-    "list_os_processes",
-    "kill_os_process",
-    "http_request",
-    "get_environment",
-    "archive_create",
-    "archive_extract",
-    "download_file",
-    "run_shell",
-    "run_script",
-    "bridge_status",
-    "bridge_logs",
-    "undo_edit",
-    "file_stat",
-    "write_file",
-    "delete_file",
-    "create_directory",
-    "delete_directory",
-    "move_path",
-    "copy_path",
-];
-
-const DB_PROFILE: &[&str] = &[
+    "docker",
     "db_query",
-    "read_file",
-    "list_directory",
-    "file_stat",
-    "bridge_status",
 ];
 
-const DESKTOP_PROFILE: &[&str] = &[
-    "desktop",
-    "open_path_or_url",
-    "send_notification",
-    "browser_list_tabs",
-    "browser_open_cdp",
-    "read_file",
-    "list_directory",
-];
+const DB_PROFILE: &[&str] = &["db_query", "read_file", "fs_find", "bridge"];
+
+const DESKTOP_PROFILE: &[&str] = &["desktop", "browser", "read_file", "fs_find"];
 
 fn in_profile(profile: &str, name: &str) -> bool {
     match profile {
         "coding" => CODING_PROFILE.contains(&name),
-        "ops" => CODING_PROFILE.contains(&name) || OPS_EXTRA.contains(&name),
+        "ops" => OPS_PROFILE.contains(&name),
         "db" => DB_PROFILE.contains(&name),
         "desktop" => DESKTOP_PROFILE.contains(&name),
         "full" => true,
-        _ => CODING_PROFILE.contains(&name),
+        _ => true,
     }
 }
 
 fn all_tools() -> Vec<ToolSpec> {
     vec![
-        // Files & Directories
-        spec("read_file", ToolRisk::Read, "Read a file (1-based offset/limit line range supported, returns total line count).", json!({
+        // 1. read_file (absorbs tail_log + read_file_binary_b64)
+        spec("read_file", ToolRisk::Read, HostReq::Any, "Read a file (1-based offset/limit, tail_lines, or binary_b64).", json!({
             "type": "object",
             "properties": {
                 "path": { "type": "string" },
-                "offset": { "type": "integer", "description": "1-based start line (default 1)" },
-                "limit": { "type": "integer", "description": "Max lines to return" }
+                "offset": { "type": "integer", "description": "1-based start line" },
+                "limit": { "type": "integer", "description": "Max lines to return" },
+                "tail_lines": { "type": "integer", "description": "Read last N lines instead of from start" },
+                "binary_b64": { "type": "boolean", "default": false }
             },
             "required": ["path"]
         })),
-        spec("read_files", ToolRisk::Read, "Batch-read multiple files in one call (shared 64 KB cap).", json!({
+        // 2. read_files (batch read)
+        spec("read_files", ToolRisk::Read, HostReq::Any, "Batch-read multiple files in one call (shared 64 KB cap).", json!({
             "type": "object",
             "properties": {
                 "paths": { "type": "array", "items": { "type": "string" } },
-                "limit": { "type": "integer", "description": "Optional max lines per file" },
-                "max_bytes_per_file": { "type": "integer", "description": "Optional byte cap per file" }
+                "limit": { "type": "integer" },
+                "max_bytes_per_file": { "type": "integer" }
             },
             "required": ["paths"]
         })),
-        spec("list_directory", ToolRisk::Read, "List directory entries in a compact flat format.", json!({
-            "type": "object",
-            "properties": {
-                "path": { "type": "string", "default": "." },
-                "max_entries": { "type": "integer", "default": 200 }
-            }
-        })),
-        spec("file_stat", ToolRisk::Read, "Get file or directory metadata (size, type, readonly).", json!({
-            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
-        })),
-        spec("write_file", ToolRisk::Edit, "Overwrite a file with new content (saves undo snapshot).", json!({
-            "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path", "content"]
-        })),
-        spec("edit_file", ToolRisk::Edit, "Replace an exact text match inside a file (saves undo snapshot).", json!({
-            "type": "object",
-            "properties": { "path": { "type": "string" }, "target": { "type": "string" }, "replacement": { "type": "string" } },
-            "required": ["path", "target", "replacement"]
-        })),
-        spec("apply_patch", ToolRisk::Edit, "Apply batch edits/creates/deletes across one or more files. Returns per-edit status (ok/not_found/error).", json!({
+        // 3. apply_patch (batch edit/create/delete with per-edit status)
+        spec("apply_patch", ToolRisk::Edit, HostReq::Any, "Batch edit/create/delete across one or more files. Returns per-edit status.", json!({
             "type": "object",
             "properties": {
                 "dry_run": { "type": "boolean", "default": false },
@@ -199,72 +198,106 @@ fn all_tools() -> Vec<ToolSpec> {
             },
             "required": ["edits"]
         })),
-        spec("undo_edit", ToolRisk::Edit, "Revert the most recent DCP edit to a file.", json!({
-            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
-        })),
-        spec("create_file", ToolRisk::Edit, "Create a new file (creates parent directories).", json!({
-            "type": "object", "properties": { "path": { "type": "string" }, "content": { "type": "string" } }, "required": ["path", "content"]
-        })),
-        spec("delete_file", ToolRisk::Edit, "Delete a file.", json!({
-            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
-        })),
-        spec("create_directory", ToolRisk::Edit, "Create a directory recursively.", json!({
-            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
-        })),
-        spec("delete_directory", ToolRisk::System, "Delete a directory recursively.", json!({
-            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
-        })),
-        spec("move_path", ToolRisk::Edit, "Move or rename a file or directory.", json!({
-            "type": "object", "properties": { "from": { "type": "string" }, "to": { "type": "string" } }, "required": ["from", "to"]
-        })),
-        spec("copy_path", ToolRisk::Edit, "Copy a file.", json!({
-            "type": "object", "properties": { "from": { "type": "string" }, "to": { "type": "string" } }, "required": ["from", "to"]
-        })),
-        spec("glob_files", ToolRisk::Read, "Find files matching a glob pattern (skips node_modules/.git/dist/.next/logs/target by default).", json!({
+        // 4. fs_write (absorbs 9 file/dir mutation tools)
+        spec("fs_write", ToolRisk::Edit, HostReq::Any, "File/directory mutations (create, write, edit, delete, undo, mkdir, rmdir, move, copy).", json!({
             "type": "object",
             "properties": {
-                "pattern": { "type": "string" },
-                "path": { "type": "string", "default": "." },
-                "max_results": { "type": "integer", "default": 100 }
+                "op": { "type": "string", "enum": ["create", "write", "edit", "delete", "undo", "mkdir", "rmdir", "move", "copy"] },
+                "path": { "type": "string" },
+                "content": { "type": "string" },
+                "target": { "type": "string" },
+                "replacement": { "type": "string" },
+                "from": { "type": "string" },
+                "to": { "type": "string" }
             },
-            "required": ["pattern"]
+            "required": ["op"]
         })),
-        spec("search_file", ToolRisk::Read, "Search text or regex across files with optional include glob (skips node_modules/.git/dist/logs).", json!({
+        // 5. fs_find (absorbs list_directory, file_stat, glob_files, search_file, disk_usage)
+        spec("fs_find", ToolRisk::Read, HostReq::Any, "Explore files (list, stat, glob, search, disk_usage). Default-skips node_modules/.git/dist/.next/logs/target.", json!({
             "type": "object",
             "properties": {
-                "query": { "type": "string" },
+                "op": { "type": "string", "enum": ["list", "stat", "glob", "search", "disk_usage"] },
                 "path": { "type": "string", "default": "." },
+                "pattern": { "type": "string", "description": "Glob pattern for op=glob" },
+                "query": { "type": "string", "description": "Search text/regex for op=search" },
                 "include": { "type": "string", "description": "Optional filename glob filter e.g. *.js" },
                 "is_regex": { "type": "boolean", "default": false },
                 "case_sensitive": { "type": "boolean", "default": true },
-                "max_results": { "type": "integer", "default": 50 }
-            },
-            "required": ["query"]
-        })),
-        spec("tail_log", ToolRisk::Read, "Read the last N lines of a file efficiently.", json!({
-            "type": "object", "properties": { "path": { "type": "string" }, "lines": { "type": "integer", "default": 100 } }, "required": ["path"]
-        })),
-        spec("disk_usage", ToolRisk::Read, "Fast native folder size summary with top-level breakdown.", json!({
-            "type": "object",
-            "properties": {
-                "path": { "type": "string", "default": "." },
+                "max_results": { "type": "integer", "default": 50 },
+                "max_entries": { "type": "integer", "default": 200 },
                 "max_depth": { "type": "integer" },
                 "top_n": { "type": "integer", "default": 15 }
+            },
+            "required": ["op"]
+        })),
+        // 6. run (absorbs run_command, run_shell, run_script)
+        spec("run", ToolRisk::System, HostReq::Any, "Run shell command, sequential commands[] batch, explicit shell, or inline script (py/js/ps1/sh). Output capped to last 200 lines / 16 KB.", json!({
+            "type": "object",
+            "properties": {
+                "command": { "type": "string" },
+                "commands": { "type": "array", "items": { "type": "string" } },
+                "shell": { "type": "string", "enum": ["powershell", "pwsh", "cmd", "bash", "sh"] },
+                "lang": { "type": "string", "enum": ["py", "js", "ps1", "sh"] },
+                "code": { "type": "string" },
+                "cwd": { "type": "string" },
+                "timeout_secs": { "type": "integer" }
             }
         })),
-        // Consolidated Git (flat schemas, no oneOf/anyOf)
-        spec("git_read", ToolRisk::Read, "Read git state (status, branch, diff, staged_diff, show, log).", json!({
+        // 7. proc (absorbs managed background procs + OS processes)
+        spec("proc", ToolRisk::System, HostReq::Any, "Manage background jobs and OS processes (start, list, output, stop, os_list, os_kill).", json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "enum": ["start", "list", "output", "stop", "os_list", "os_kill"] },
+                "name": { "type": "string" },
+                "command": { "type": "string" },
+                "cwd": { "type": "string" },
+                "restart": { "type": "boolean", "default": false },
+                "pid": { "type": "integer" },
+                "filter": { "type": "string" },
+                "limit": { "type": "integer", "default": 50 }
+            },
+            "required": ["op"]
+        })),
+        // 8. sys (absorbs stats, drives, ports, env, service, toolchains, test, check)
+        spec("sys", ToolRisk::Read, HostReq::Any, "Host info & checks (stats, drives, ports, env, service, toolchains, test, check).", json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "enum": ["stats", "drives", "ports", "env", "service", "toolchains", "test", "check"] },
+                "name": { "type": "string", "description": "Service name for op=service" },
+                "cwd": { "type": "string", "description": "Working dir for op=test/check" }
+            },
+            "required": ["op"]
+        })),
+        // 9. transfer (absorbs download_file, archive_create, archive_extract, http_request)
+        spec("transfer", ToolRisk::Edit, HostReq::Any, "Transfers & archives (download, zip, unzip, http_local).", json!({
+            "type": "object",
+            "properties": {
+                "op": { "type": "string", "enum": ["download", "zip", "unzip", "http_local"] },
+                "url": { "type": "string" },
+                "dest": { "type": "string" },
+                "max_mb": { "type": "integer", "default": 200 },
+                "source": { "type": "string" },
+                "output": { "type": "string" },
+                "archive": { "type": "string" },
+                "method": { "type": "string", "default": "GET" },
+                "body": { "type": "string" }
+            },
+            "required": ["op"]
+        })),
+        // 10. git_read
+        spec("git_read", ToolRisk::Read, HostReq::Any, "Read git state (status, branch, diff, staged_diff, show, log).", json!({
             "type": "object",
             "properties": {
                 "op": { "type": "string", "enum": ["status", "branch", "diff", "staged_diff", "show", "log"] },
-                "path": { "type": "string", "description": "Optional path filter for diff/staged_diff/show" },
+                "path": { "type": "string" },
                 "rev": { "type": "string", "default": "HEAD" },
                 "limit": { "type": "integer", "default": 20 },
                 "max_lines": { "type": "integer", "default": 300 }
             },
             "required": ["op"]
         })),
-        spec("git_write", ToolRisk::Edit, "Mutate git state (add, commit, checkout, pull, push).", json!({
+        // 11. git_write
+        spec("git_write", ToolRisk::Edit, HostReq::Any, "Mutate git state (add, commit, checkout, pull, push).", json!({
             "type": "object",
             "properties": {
                 "op": { "type": "string", "enum": ["add", "commit", "checkout", "pull", "push"] },
@@ -275,97 +308,36 @@ fn all_tools() -> Vec<ToolSpec> {
             },
             "required": ["op"]
         })),
-        // Shells & Execution
-        spec("run_command", ToolRisk::System, "Execute a short command (or sequential `commands` batch) in the default OS shell. Output capped to last 200 lines / 16 KB. Use start_process for >30s tasks.", json!({
+        // 12. context
+        spec("context", ToolRisk::Edit, HostReq::Any, "Cross-agent project notes (get, set).", json!({
             "type": "object",
             "properties": {
-                "command": { "type": "string" },
-                "commands": { "type": "array", "items": { "type": "string" }, "description": "Optional batch of commands run sequentially" },
-                "cwd": { "type": "string" },
-                "timeout_secs": { "type": "integer" }
-            }
-        })),
-        spec("run_shell", ToolRisk::System, "Execute a short command in an explicit shell (powershell, pwsh, cmd, bash, sh).", json!({
-            "type": "object",
-            "properties": {
-                "shell": { "type": "string", "enum": ["powershell", "pwsh", "cmd", "bash", "sh"] },
-                "command": { "type": "string" },
-                "cwd": { "type": "string" },
-                "timeout_secs": { "type": "integer" }
+                "op": { "type": "string", "enum": ["get", "set"] },
+                "notes": { "type": "string" }
             },
-            "required": ["shell", "command"]
+            "required": ["op"]
         })),
-        // System & Local HTTP
-        spec("list_drives", ToolRisk::Read, "List drives/partitions/mount points with free/total space.", json!({ "type": "object", "properties": {} })),
-        spec("get_system_stats", ToolRisk::Read, "CPU, RAM, hostname, OS, and uptime overview.", json!({ "type": "object", "properties": {} })),
-        spec("list_os_processes", ToolRisk::Read, "List running OS processes (PID, name, memory MB).", json!({
-            "type": "object", "properties": { "filter": { "type": "string" }, "limit": { "type": "integer", "default": 50 } }
-        })),
-        spec("kill_os_process", ToolRisk::System, "Terminate an OS process by PID.", json!({
-            "type": "object", "properties": { "pid": { "type": "integer" } }, "required": ["pid"]
-        })),
-        spec("http_request", ToolRisk::Read, "Make an HTTP request to localhost / 127.0.0.1 only.", json!({
+        // 13. bridge
+        spec("bridge", ToolRisk::Read, HostReq::Any, "DCP runtime status & audit logs (status, logs).", json!({
             "type": "object",
             "properties": {
-                "url": { "type": "string" },
-                "method": { "type": "string", "default": "GET" },
-                "body": { "type": "string" }
+                "op": { "type": "string", "enum": ["status", "logs"] },
+                "limit": { "type": "integer", "default": 30 }
             },
-            "required": ["url"]
+            "required": ["op"]
         })),
-        spec("get_environment", ToolRisk::Read, "Safe runtime/OS metadata (no secret env values).", json!({ "type": "object", "properties": {} })),
-        spec("get_project_context", ToolRisk::Read, "Load persisted cross-agent project notes.", json!({ "type": "object", "properties": {} })),
-        spec("update_project_context", ToolRisk::Edit, "Update persisted cross-agent project notes.", json!({
-            "type": "object", "properties": { "notes": { "type": "string" } }, "required": ["notes"]
-        })),
-        // Background Processes & Ports
-        spec("start_process", ToolRisk::System, "Start a long-running background process and return immediately.", json!({
+        // 14. net
+        spec("net", ToolRisk::Read, HostReq::Any, "Network diagnostics (ping, dns, public_ip).", json!({
             "type": "object",
             "properties": {
-                "name": { "type": "string" },
-                "command": { "type": "string" },
-                "cwd": { "type": "string" },
-                "restart": { "type": "boolean", "default": false }
+                "op": { "type": "string", "enum": ["ping", "dns", "public_ip"] },
+                "host": { "type": "string" },
+                "count": { "type": "integer", "default": 4 }
             },
-            "required": ["name", "command"]
+            "required": ["op"]
         })),
-        spec("list_processes", ToolRisk::Read, "List DCP-managed background processes.", json!({ "type": "object", "properties": {} })),
-        spec("read_process_output", ToolRisk::Read, "Read stdout/stderr from a managed background process (capped to last 200 lines / 16 KB).", json!({
-            "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"]
-        })),
-        spec("stop_process", ToolRisk::System, "Stop a managed background process.", json!({
-            "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"]
-        })),
-        spec("list_listening_ports", ToolRisk::Read, "List open listening TCP ports across the host.", json!({ "type": "object", "properties": {} })),
-        // Testing, Diagnostics & Toolchains
-        spec("detect_toolchains", ToolRisk::Read, "Detect installed runtimes and CLIs (node, npm, pnpm, bun, rust, go, python, git, docker, etc.).", json!({ "type": "object", "properties": {} })),
-        spec("run_tests", ToolRisk::System, "Auto-detect project type (Cargo/npm/pnpm/bun/go/pytest) and run tests.", json!({
-            "type": "object", "properties": { "cwd": { "type": "string" } }
-        })),
-        spec("run_diagnostics", ToolRisk::Read, "Auto-detect project type and run checks (cargo check, tsc --noEmit, bun check, go vet, ruff).", json!({
-            "type": "object", "properties": { "cwd": { "type": "string" } }
-        })),
-        // Binary, Transfers & Archives
-        spec("read_file_binary_b64", ToolRisk::Read, "Read a small binary file as base64 (max 2 MiB).", json!({
-            "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"]
-        })),
-        spec("download_file", ToolRisk::Edit, "Stream a URL directly to disk (http/https only, default cap 200 MiB).", json!({
-            "type": "object",
-            "properties": {
-                "url": { "type": "string" },
-                "dest": { "type": "string" },
-                "max_mb": { "type": "integer", "default": 200 }
-            },
-            "required": ["url", "dest"]
-        })),
-        spec("archive_create", ToolRisk::Edit, "Create a .zip or .tar.gz archive from a file or folder.", json!({
-            "type": "object", "properties": { "source": { "type": "string" }, "output": { "type": "string" } }, "required": ["source", "output"]
-        })),
-        spec("archive_extract", ToolRisk::Edit, "Extract a .zip, .tar, or .tar.gz archive.", json!({
-            "type": "object", "properties": { "archive": { "type": "string" }, "dest": { "type": "string", "default": "." } }, "required": ["archive"]
-        })),
-        // Consolidated Docker / Podman
-        spec("docker", ToolRisk::System, "Manage Docker or Podman containers (ps, logs, restart).", json!({
+        // 15. docker (auto-hidden if docker/podman not installed)
+        spec("docker", ToolRisk::System, HostReq::Docker, "Manage Docker/Podman containers (ps, logs, restart).", json!({
             "type": "object",
             "properties": {
                 "op": { "type": "string", "enum": ["ps", "logs", "restart"] },
@@ -376,73 +348,51 @@ fn all_tools() -> Vec<ToolSpec> {
             },
             "required": ["op"]
         })),
-        // Consolidated Network Diagnostics
-        spec("net", ToolRisk::Read, "Network diagnostics (ping, dns, public_ip).", json!({
-            "type": "object",
-            "properties": {
-                "op": { "type": "string", "enum": ["ping", "dns", "public_ip"] },
-                "host": { "type": "string" },
-                "count": { "type": "integer", "default": 4 }
-            },
-            "required": ["op"]
-        })),
-        // Consolidated Databases
-        spec("db_query", ToolRisk::System, "Query SQLite, Postgres, or Redis.", json!({
+        // 16. db_query (auto-hidden if sqlite3/psql/redis-cli not installed)
+        spec("db_query", ToolRisk::System, HostReq::Db, "Query SQLite, Postgres, or Redis.", json!({
             "type": "object",
             "properties": {
                 "engine": { "type": "string", "enum": ["sqlite", "postgres", "redis"] },
-                "path": { "type": "string", "description": "SQLite database path" },
-                "dsn": { "type": "string", "description": "Postgres DSN" },
-                "url": { "type": "string", "description": "Optional Redis URL" },
-                "query": { "type": "string", "description": "SQL statement or Redis command" }
+                "path": { "type": "string" },
+                "dsn": { "type": "string" },
+                "url": { "type": "string" },
+                "query": { "type": "string" }
             },
             "required": ["engine", "query"]
         })),
-        // Consolidated Desktop Automation
-        spec("desktop", ToolRisk::System, "Desktop GUI actions (screenshot, mouse, type_text, hotkey, get_clipboard, set_clipboard).", json!({
+        // 17. desktop (auto-hidden on headless VPS)
+        spec("desktop", ToolRisk::System, HostReq::Gui, "Desktop GUI actions (screenshot, mouse, type_text, hotkey, get_clipboard, set_clipboard, open, notify).", json!({
             "type": "object",
             "properties": {
-                "op": { "type": "string", "enum": ["screenshot", "mouse", "type_text", "hotkey", "get_clipboard", "set_clipboard"] },
+                "op": { "type": "string", "enum": ["screenshot", "mouse", "type_text", "hotkey", "get_clipboard", "set_clipboard", "open", "notify"] },
                 "action": { "type": "string", "enum": ["move", "click", "right_click", "double_click"] },
                 "x": { "type": "integer" },
                 "y": { "type": "integer" },
                 "text": { "type": "string" },
                 "keys": { "type": "string" },
+                "target": { "type": "string" },
+                "title": { "type": "string" },
+                "message": { "type": "string" },
                 "include_base64": { "type": "boolean", "default": false }
             },
             "required": ["op"]
         })),
-        // Browser, Services & Self-Management
-        spec("open_path_or_url", ToolRisk::System, "Open a website URL, file, or app in the default browser / OS handler.", json!({
-            "type": "object", "properties": { "target": { "type": "string" } }, "required": ["target"]
-        })),
-        spec("send_notification", ToolRisk::System, "Show a native OS desktop notification.", json!({
-            "type": "object", "properties": { "title": { "type": "string", "default": "DCP" }, "message": { "type": "string" } }, "required": ["message"]
-        })),
-        spec("service_status", ToolRisk::Read, "Inspect a systemd, OpenRC, or Windows service status.", json!({
-            "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"]
-        })),
-        spec("run_script", ToolRisk::System, "Run an inline script (py, js, ps1, sh) and return output.", json!({
+        // 18. browser (auto-hidden on headless VPS)
+        spec("browser", ToolRisk::System, HostReq::Gui, "Chrome/Edge CDP browser tabs (list_tabs, open_tab).", json!({
             "type": "object",
-            "properties": { "lang": { "type": "string", "enum": ["py", "js", "ps1", "sh"] }, "code": { "type": "string" }, "cwd": { "type": "string" } },
-            "required": ["lang", "code"]
-        })),
-        spec("browser_list_tabs", ToolRisk::Read, "List tabs from a Chrome/Edge CDP debug port (default 9222).", json!({
-            "type": "object", "properties": { "cdp_port": { "type": "integer", "default": 9222 } }
-        })),
-        spec("browser_open_cdp", ToolRisk::System, "Open a URL as a new tab in a Chrome/Edge CDP browser.", json!({
-            "type": "object", "properties": { "url": { "type": "string" }, "cdp_port": { "type": "integer", "default": 9222 } }, "required": ["url"]
-        })),
-        spec("bridge_status", ToolRisk::Read, "Inspect DCP runtime metadata, active profile, route scope, and policy mode.", json!({ "type": "object", "properties": {} })),
-        spec("bridge_logs", ToolRisk::Read, "Read recent DCP audit log entries.", json!({
-            "type": "object", "properties": { "limit": { "type": "integer", "default": 30 } }
+            "properties": {
+                "op": { "type": "string", "enum": ["list_tabs", "open_tab"] },
+                "url": { "type": "string" },
+                "cdp_port": { "type": "integer", "default": 9222 }
+            },
+            "required": ["op"]
         })),
     ]
 }
 
-pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
+fn filter_tools(ctx: &ToolContext, caps: HostCaps) -> Vec<Value> {
     let profile = if ctx.profile.is_empty() {
-        "coding"
+        "full"
     } else {
         ctx.profile.as_str()
     };
@@ -453,6 +403,13 @@ pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
         .filter(|t| {
             if ctx.blocked_tools.iter().any(|b| b == t.name) {
                 return false;
+            }
+            match t.req {
+                HostReq::Any => {}
+                HostReq::Gui if !caps.has_gui => return false,
+                HostReq::Docker if !caps.has_docker => return false,
+                HostReq::Db if !caps.has_db => return false,
+                _ => {}
             }
             if use_allowlist {
                 if !ctx.allowed_tools.iter().any(|a| a == t.name) {
@@ -470,269 +427,75 @@ pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
         .collect()
 }
 
+pub fn list_tools(ctx: &ToolContext) -> Vec<Value> {
+    filter_tools(ctx, host_caps())
+}
+
 pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value> {
     if ctx.blocked_tools.iter().any(|b| b == name) {
         return Err(anyhow!("tool '{name}' is blocked by policy"));
     }
 
     let text = match name {
-        "read_file" => read_file_range(ctx, args).await?,
+        // Consolidated 18 tools
+        "read_file" => read_file_unified(ctx, args).await?,
         "read_files" => read_files_batch(ctx, args).await?,
-        "list_directory" => {
-            let p = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            let max_entries = args.get("max_entries").and_then(|v| v.as_u64()).unwrap_or(200).min(1000) as usize;
-            let abs = ctx.scope.resolve(p)?;
-            let mut entries = Vec::new();
-            let mut rd = tokio::fs::read_dir(&abs).await?;
-            let mut total = 0usize;
-            while let Some(ent) = rd.next_entry().await? {
-                total += 1;
-                if entries.len() >= max_entries {
-                    continue;
-                }
-                let meta = ent.metadata().await.ok();
-                let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                let fname = ent.file_name().to_string_lossy().to_string();
-                if is_dir {
-                    entries.push(format!("d {fname}/"));
-                } else {
-                    entries.push(format!("f {fname} ({})", fmt_bytes(size)));
-                }
-            }
-            entries.sort();
-            if total > max_entries {
-                entries.push(format!("...[{total} total entries, showing first {max_entries}]"));
-            }
-            entries.join("\n")
-        }
-        "file_stat" => {
-            let p = req_str(args, "path")?;
-            let abs = ctx.scope.resolve(p)?;
-            let meta = tokio::fs::metadata(&abs).await?;
-            serde_json::to_string(&json!({
-                "path": abs.display().to_string(),
-                "is_dir": meta.is_dir(),
-                "is_file": meta.is_file(),
-                "size": meta.len(),
-                "readonly": meta.permissions().readonly(),
-            }))?
-        }
-        "write_file" => {
-            ensure_writable(ctx)?;
-            let p = req_str(args, "path")?;
-            let content = req_str(args, "content")?;
-            let abs = ctx.scope.resolve(p)?;
-            check_sensitive(p, ctx.sensitive_mode)?;
-            save_undo(ctx, &abs).await;
-            if let Some(parent) = abs.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            tokio::fs::write(&abs, content).await?;
-            format!("Wrote {} bytes to {}", content.len(), abs.display())
-        }
-        "edit_file" => {
-            ensure_writable(ctx)?;
-            let p = req_str(args, "path")?;
-            let target = req_str(args, "target")?;
-            let replacement = req_str(args, "replacement")?;
-            let abs = ctx.scope.resolve(p)?;
-            check_sensitive(p, ctx.sensitive_mode)?;
-            let raw = tokio::fs::read_to_string(&abs).await?;
-            if !raw.contains(target) {
-                return Err(anyhow!("target text not found in {p}"));
-            }
-            save_undo(ctx, &abs).await;
-            let updated = raw.replacen(target, replacement, 1);
-            tokio::fs::write(&abs, &updated).await?;
-            format!("Updated {}", abs.display())
-        }
         "apply_patch" => apply_patch_batch(ctx, args).await?,
-        "undo_edit" => {
-            ensure_writable(ctx)?;
-            let p = req_str(args, "path")?;
-            let abs = ctx.scope.resolve(p)?;
-            let snap = undo_path(ctx, &abs);
-            if !snap.exists() {
-                return Err(anyhow!("no undo snapshot found for {p}"));
-            }
-            let prev = tokio::fs::read(&snap).await?;
-            tokio::fs::write(&abs, &prev).await?;
-            let _ = tokio::fs::remove_file(&snap).await;
-            format!("Reverted {}", abs.display())
-        }
-        "create_file" => {
-            ensure_writable(ctx)?;
-            let p = req_str(args, "path")?;
-            let content = req_str(args, "content")?;
-            let abs = ctx.scope.resolve(p)?;
-            if abs.exists() {
-                return Err(anyhow!("file already exists: {p}"));
-            }
-            if let Some(parent) = abs.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            tokio::fs::write(&abs, content).await?;
-            format!("Created {}", abs.display())
-        }
-        "delete_file" => {
-            ensure_writable(ctx)?;
-            let p = req_str(args, "path")?;
-            if is_protected_delete(p, ctx.sensitive_mode) {
-                return Err(anyhow!("protected path cannot be deleted in strict mode: {p}"));
-            }
-            let abs = ctx.scope.resolve(p)?;
-            tokio::fs::remove_file(&abs).await?;
-            format!("Deleted {}", abs.display())
-        }
-        "create_directory" => {
-            ensure_writable(ctx)?;
-            let p = req_str(args, "path")?;
-            let abs = ctx.scope.resolve(p)?;
-            tokio::fs::create_dir_all(&abs).await?;
-            format!("Created directory {}", abs.display())
-        }
-        "delete_directory" => {
-            ensure_writable(ctx)?;
-            let p = req_str(args, "path")?;
-            if is_protected_delete(p, ctx.sensitive_mode) {
-                return Err(anyhow!("protected directory cannot be deleted in strict mode: {p}"));
-            }
-            let abs = ctx.scope.resolve(p)?;
-            tokio::fs::remove_dir_all(&abs).await?;
-            format!("Deleted directory {}", abs.display())
-        }
-        "move_path" => {
-            ensure_writable(ctx)?;
-            let from = ctx.scope.resolve(req_str(args, "from")?)?;
-            let to = ctx.scope.resolve(req_str(args, "to")?)?;
-            if let Some(parent) = to.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            tokio::fs::rename(&from, &to).await?;
-            format!("Moved {} -> {}", from.display(), to.display())
-        }
-        "copy_path" => {
-            ensure_writable(ctx)?;
-            let from = ctx.scope.resolve(req_str(args, "from")?)?;
-            let to = ctx.scope.resolve(req_str(args, "to")?)?;
-            if let Some(parent) = to.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            let n = tokio::fs::copy(&from, &to).await?;
-            format!("Copied {n} bytes -> {}", to.display())
-        }
-        "glob_files" => {
-            let pattern = req_str(args, "pattern")?;
-            let base_arg = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            let max_results = args.get("max_results").and_then(|v| v.as_u64()).unwrap_or(100).min(500) as usize;
-            let base = ctx.scope.resolve(base_arg)?;
-            let matcher = Glob::new(pattern)?.compile_matcher();
-            let mut hits = Vec::new();
-            let mut truncated = false;
-            for entry in WalkBuilder::new(&base).max_depth(Some(8)).build().flatten() {
-                if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                    continue;
-                }
-                let rel = entry.path().strip_prefix(&base).unwrap_or(entry.path());
-                let rel_s = rel.to_string_lossy().replace('\\', "/");
-                if should_default_ignore(&rel_s) {
-                    continue;
-                }
-                if ctx.sensitive_mode == SensitiveMode::Strict && is_sensitive_path(&rel_s) {
-                    continue;
-                }
-                if matcher.is_match(rel) || matcher.is_match(&rel_s) {
-                    if hits.len() >= max_results {
-                        truncated = true;
-                        break;
-                    }
-                    hits.push(rel_s);
-                }
-            }
-            if truncated {
-                hits.push(format!("...[truncated at {max_results} results]"));
-            }
-            hits.join("\n")
-        }
-        "search_file" => search_files(ctx, args)?,
-        "tail_log" => {
-            let p = req_str(args, "path")?;
-            let n = args.get("lines").and_then(|v| v.as_u64()).unwrap_or(100).min(500) as usize;
-            let abs = ctx.scope.resolve(p)?;
-            check_sensitive(p, ctx.sensitive_mode)?;
-            let raw = tokio::fs::read_to_string(&abs).await?;
-            let out = cap_tail_output(&raw, n, MAX_CMD_BYTES);
-            if ctx.sensitive_mode == SensitiveMode::Strict {
-                redact_secrets(&out)
-            } else {
-                out
-            }
-        }
-        "disk_usage" => {
-            let p = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-            let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).map(|d| d as usize);
-            let top_n = args.get("top_n").and_then(|v| v.as_u64()).unwrap_or(15).min(100) as usize;
-            let base = ctx.scope.resolve(p)?;
-            let mut total: u64 = 0;
-            let mut files: u64 = 0;
-            let mut children: std::collections::HashMap<String, (u64, u64)> =
-                std::collections::HashMap::new();
-
-            let mut walker = WalkBuilder::new(&base);
-            walker.hidden(false).ignore(false).git_ignore(false).git_global(false);
-            if let Some(d) = max_depth {
-                walker.max_depth(Some(d));
-            }
-            for entry in walker.build().flatten() {
-                if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                    continue;
-                }
-                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                total += sz;
-                files += 1;
-                if let Ok(rel) = entry.path().strip_prefix(&base) {
-                    if let Some(first) = rel.components().next() {
-                        let key = first.as_os_str().to_string_lossy().to_string();
-                        let e = children.entry(key).or_insert((0, 0));
-                        e.0 += sz;
-                        e.1 += 1;
-                    }
-                }
-            }
-
-            let mut top: Vec<(String, u64, u64)> = children
-                .into_iter()
-                .map(|(k, (b, f))| (k, b, f))
-                .collect();
-            top.sort_by(|a, b| b.1.cmp(&a.1));
-            top.truncate(top_n);
-            let top_json: Vec<Value> = top
-                .into_iter()
-                .map(|(name, bytes, count)| {
-                    json!({
-                        "name": name,
-                        "bytes": bytes,
-                        "mb": ((bytes as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0,
-                        "gb": ((bytes as f64) / (1024.0 * 1024.0 * 1024.0) * 100.0).round() / 100.0,
-                        "files": count,
-                    })
-                })
-                .collect();
-
-            serde_json::to_string_pretty(&json!({
-                "path": base.display().to_string(),
-                "files": files,
-                "total_bytes": total,
-                "total_mb": ((total as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0,
-                "total_gb": ((total as f64) / (1024.0 * 1024.0 * 1024.0) * 100.0).round() / 100.0,
-                "top_children": top_json,
-            }))?
-        }
-        // Consolidated Git
+        "fs_write" => dispatch_fs_write(ctx, args).await?,
+        "fs_find" => dispatch_fs_find(ctx, args).await?,
+        "run" => dispatch_run(ctx, args).await?,
+        "proc" => dispatch_proc(ctx, args).await?,
+        "sys" => dispatch_sys(ctx, args).await?,
+        "transfer" => dispatch_transfer(ctx, args).await?,
         "git_read" => dispatch_git_read(ctx, args).await?,
         "git_write" => dispatch_git_write(ctx, args).await?,
-        // Legacy Git aliases
+        "context" => dispatch_context(ctx, args).await?,
+        "bridge" => dispatch_bridge(ctx, args).await?,
+        "net" => dispatch_net(args).await?,
+        "docker" => dispatch_docker(ctx, args).await?,
+        "db_query" => dispatch_db(ctx, args).await?,
+        "desktop" => dispatch_desktop(ctx, args).await?,
+        "browser" => dispatch_browser(args).await?,
+
+        // Silent backwards-compatible aliases for legacy tool names
+        "tail_log" => read_file_unified(ctx, &json!({
+            "path": req_str(args, "path")?,
+            "tail_lines": args.get("lines").and_then(|v| v.as_u64()).unwrap_or(100)
+        })).await?,
+        "read_file_binary_b64" => extra::read_file_binary_b64(ctx, args).await?,
+        "list_directory" => dispatch_fs_find(ctx, &with_op(args, "list")).await?,
+        "file_stat" => dispatch_fs_find(ctx, &with_op(args, "stat")).await?,
+        "glob_files" => dispatch_fs_find(ctx, &with_op(args, "glob")).await?,
+        "search_file" => dispatch_fs_find(ctx, &with_op(args, "search")).await?,
+        "disk_usage" => dispatch_fs_find(ctx, &with_op(args, "disk_usage")).await?,
+        "write_file" => dispatch_fs_write(ctx, &with_op(args, "write")).await?,
+        "edit_file" => dispatch_fs_write(ctx, &with_op(args, "edit")).await?,
+        "undo_edit" => dispatch_fs_write(ctx, &with_op(args, "undo")).await?,
+        "create_file" => dispatch_fs_write(ctx, &with_op(args, "create")).await?,
+        "delete_file" => dispatch_fs_write(ctx, &with_op(args, "delete")).await?,
+        "create_directory" => dispatch_fs_write(ctx, &with_op(args, "mkdir")).await?,
+        "delete_directory" => dispatch_fs_write(ctx, &with_op(args, "rmdir")).await?,
+        "move_path" => dispatch_fs_write(ctx, &with_op(args, "move")).await?,
+        "copy_path" => dispatch_fs_write(ctx, &with_op(args, "copy")).await?,
+        "run_command" | "run_shell" | "run_script" => dispatch_run(ctx, args).await?,
+        "start_process" => dispatch_proc(ctx, &with_op(args, "start")).await?,
+        "list_processes" => dispatch_proc(ctx, &json!({ "op": "list" })).await?,
+        "read_process_output" => dispatch_proc(ctx, &with_op(args, "output")).await?,
+        "stop_process" => dispatch_proc(ctx, &with_op(args, "stop")).await?,
+        "list_os_processes" => dispatch_proc(ctx, &with_op(args, "os_list")).await?,
+        "kill_os_process" => dispatch_proc(ctx, &with_op(args, "os_kill")).await?,
+        "get_system_stats" => dispatch_sys(ctx, &json!({ "op": "stats" })).await?,
+        "list_drives" => dispatch_sys(ctx, &json!({ "op": "drives" })).await?,
+        "list_listening_ports" => dispatch_sys(ctx, &json!({ "op": "ports" })).await?,
+        "get_environment" => dispatch_sys(ctx, &json!({ "op": "env" })).await?,
+        "service_status" => dispatch_sys(ctx, &with_op(args, "service")).await?,
+        "detect_toolchains" => dispatch_sys(ctx, &json!({ "op": "toolchains" })).await?,
+        "run_tests" => dispatch_sys(ctx, &with_op(args, "test")).await?,
+        "run_diagnostics" => dispatch_sys(ctx, &with_op(args, "check")).await?,
+        "download_file" => dispatch_transfer(ctx, &with_op(args, "download")).await?,
+        "archive_create" => dispatch_transfer(ctx, &with_op(args, "zip")).await?,
+        "archive_extract" => dispatch_transfer(ctx, &with_op(args, "unzip")).await?,
+        "http_request" => dispatch_transfer(ctx, &with_op(args, "http_local")).await?,
         "git_status" => dispatch_git_read(ctx, &json!({ "op": "status" })).await?,
         "git_branch" => dispatch_git_read(ctx, &json!({ "op": "branch" })).await?,
         "git_diff" => dispatch_git_read(ctx, &with_op(args, "diff")).await?,
@@ -744,233 +507,55 @@ pub async fn call_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
         "git_checkout" => dispatch_git_write(ctx, &with_op(args, "checkout")).await?,
         "git_pull" => dispatch_git_write(ctx, &json!({ "op": "pull" })).await?,
         "git_push" => dispatch_git_write(ctx, &json!({ "op": "push" })).await?,
-        // Execution & Explicit Shells
-        "run_command" => {
-            ensure_writable(ctx)?;
-            let cwd = if let Some(c) = args.get("cwd").and_then(|v| v.as_str()) {
-                ctx.scope.resolve(c)?
-            } else {
-                ctx.scope.base_dir().to_path_buf()
-            };
-            let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_CMD_TIMEOUT_SECS).min(600);
-            if let Some(batch) = args.get("commands").and_then(|v| v.as_array()) {
-                let mut out_parts = Vec::new();
-                for item in batch {
-                    let Some(cmd) = item.as_str() else { continue };
-                    let check = classify_command(cmd, ctx.sensitive_mode);
-                    if check.risk == CommandRisk::Block {
-                        return Err(anyhow!(check.reason.unwrap_or_else(|| "command blocked".into())));
-                    }
-                    let res = run_shell_in(&cwd, cmd, timeout, ctx.sensitive_mode).await?;
-                    out_parts.push(format!("$ {cmd}\n{res}"));
-                    if res.starts_with("exit=") && !res.starts_with("exit=0") {
-                        break;
-                    }
-                }
-                cap_tail_output(&out_parts.join("\n\n"), MAX_CMD_LINES, MAX_CMD_BYTES)
-            } else {
-                let cmd = req_str(args, "command")?;
-                let check = classify_command(cmd, ctx.sensitive_mode);
-                if check.risk == CommandRisk::Block {
-                    return Err(anyhow!(check.reason.unwrap_or_else(|| "command blocked".into())));
-                }
-                run_shell_in(&cwd, cmd, timeout, ctx.sensitive_mode).await?
-            }
-        }
-        "run_shell" => {
-            ensure_writable(ctx)?;
-            let shell = req_str(args, "shell")?;
-            let cmd = req_str(args, "command")?;
-            let check = classify_command(cmd, ctx.sensitive_mode);
-            if check.risk == CommandRisk::Block {
-                return Err(anyhow!(check.reason.unwrap_or_else(|| "command blocked".into())));
-            }
-            let cwd = if let Some(c) = args.get("cwd").and_then(|v| v.as_str()) {
-                ctx.scope.resolve(c)?
-            } else {
-                ctx.scope.base_dir().to_path_buf()
-            };
-            let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_CMD_TIMEOUT_SECS).min(600);
-            run_explicit_shell(&cwd, shell, cmd, timeout, ctx.sensitive_mode).await?
-        }
-        // System & Local HTTP
-        "list_drives" => {
-            let disks = Disks::new_with_refreshed_list();
-            let list: Vec<Value> = disks
-                .iter()
-                .map(|d| json!({
-                    "mount": d.mount_point().display().to_string(),
-                    "name": d.name().to_string_lossy(),
-                    "fs": d.file_system().to_string_lossy(),
-                    "total_bytes": d.total_space(),
-                    "available_bytes": d.available_space(),
-                }))
-                .collect();
-            serde_json::to_string(&list)?
-        }
-        "get_system_stats" => {
-            let mut sys = System::new_all();
-            sys.refresh_all();
-            serde_json::to_string(&json!({
-                "os": System::long_os_version(),
-                "hostname": System::host_name(),
-                "arch": std::env::consts::ARCH,
-                "uptime_secs": System::uptime(),
-                "total_memory_bytes": sys.total_memory(),
-                "used_memory_bytes": sys.used_memory(),
-                "cpu_count": sys.cpus().len(),
-            }))?
-        }
-        "list_os_processes" => {
-            let filter = args.get("filter").and_then(|v| v.as_str()).map(|s| s.to_lowercase());
-            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-            let mut sys = System::new_all();
-            sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-            let mut list: Vec<Value> = sys
-                .processes()
-                .values()
-                .filter(|p| match &filter {
-                    Some(f) => p.name().to_string_lossy().to_lowercase().contains(f),
-                    None => true,
-                })
-                .take(limit)
-                .map(|p| json!({
-                    "pid": p.pid().as_u32(),
-                    "name": p.name().to_string_lossy(),
-                    "mem_mb": ((p.memory() as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0,
-                }))
-                .collect();
-            list.sort_by(|a, b| {
-                b["mem_mb"].as_f64().unwrap_or(0.0).partial_cmp(&a["mem_mb"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
-            });
-            serde_json::to_string(&list)?
-        }
-        "kill_os_process" => {
-            ensure_writable(ctx)?;
-            let pid_u32 = args.get("pid").and_then(|v| v.as_u64()).ok_or_else(|| anyhow!("missing integer 'pid'"))? as u32;
-            let mut sys = System::new_all();
-            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[Pid::from_u32(pid_u32)]), true);
-            let proc = sys.process(Pid::from_u32(pid_u32)).ok_or_else(|| anyhow!("process {pid_u32} not found"))?;
-            let killed = proc.kill();
-            format!("kill pid={pid_u32} ok={killed}")
-        }
-        "http_request" => {
-            let url = req_str(args, "url")?;
-            let lower = url.to_lowercase();
-            if !(lower.starts_with("http://127.0.0.1")
-                || lower.starts_with("http://localhost")
-                || lower.starts_with("https://127.0.0.1")
-                || lower.starts_with("https://localhost"))
-            {
-                return Err(anyhow!("http_request is restricted to localhost / 127.0.0.1"));
-            }
-            let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_uppercase();
-            let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
-            let mut req = match method.as_str() {
-                "POST" => client.post(url),
-                "PUT" => client.put(url),
-                "DELETE" => client.delete(url),
-                _ => client.get(url),
-            };
-            if let Some(body) = args.get("body").and_then(|v| v.as_str()) {
-                req = req.body(body.to_string());
-            }
-            let resp = req.send().await?;
-            let status = resp.status();
-            let body = resp.text().await?;
-            let (bounded, _) = truncate_utf8(&body, MAX_READ_BYTES);
-            format!("HTTP {status}\n{bounded}")
-        }
-        "get_environment" => serde_json::to_string(&json!({
-            "os": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "hostname": System::host_name(),
-            "base_dir": ctx.scope.base_dir().display().to_string(),
-            "scope": ctx.scope.slug().unwrap_or("global"),
-            "profile": ctx.profile,
-            "sensitive_mode": ctx.sensitive_mode,
-            "read_only": ctx.read_only,
-            "auto_accept": true,
-        }))?,
-        "get_project_context" => {
-            let p = context_file_path(ctx);
-            tokio::fs::read_to_string(&p).await.unwrap_or_default()
-        }
-        "update_project_context" => {
-            ensure_writable(ctx)?;
-            let notes = req_str(args, "notes")?;
-            let p = context_file_path(ctx);
-            if let Some(parent) = p.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            tokio::fs::write(&p, notes).await?;
-            "Project context saved.".to_string()
-        }
-        // Background Processes & Ports
-        "start_process" => { ensure_writable(ctx)?; extra::start_process(ctx, args).await? }
-        "list_processes" => extra::list_processes().await?,
-        "read_process_output" => extra::read_process_output(ctx, args).await?,
-        "stop_process" => { ensure_writable(ctx)?; extra::stop_process(args).await? }
-        "list_listening_ports" => extra::list_listening_ports().await?,
-        // Testing, Diagnostics & Toolchains
-        "detect_toolchains" => extra::detect_toolchains().await?,
-        "run_tests" => { ensure_writable(ctx)?; extra::run_project_cmd(ctx, args, "tests").await? }
-        "run_diagnostics" => extra::run_project_cmd(ctx, args, "diagnostics").await?,
-        // Binary, Transfers & Archives
-        "read_file_binary_b64" => extra::read_file_binary_b64(ctx, args).await?,
-        "download_file" => { ensure_writable(ctx)?; extra::download_file(ctx, args).await? }
-        "archive_create" => { ensure_writable(ctx)?; extra::archive_create(ctx, args).await? }
-        "archive_extract" => { ensure_writable(ctx)?; extra::archive_extract(ctx, args).await? }
-        // Consolidated Docker
-        "docker" => dispatch_docker(ctx, args).await?,
-        // Legacy Docker aliases
-        "docker_ps" => extra2::docker_ps(args).await?,
-        "docker_logs" => extra2::docker_logs(ctx, args).await?,
-        "docker_restart" => { ensure_writable(ctx)?; extra2::docker_restart(args).await? }
-        // Consolidated Network
-        "net" => dispatch_net(args).await?,
-        // Legacy Network aliases
-        "ping_host" => extra2::ping_host(args).await?,
-        "dns_lookup" => extra2::dns_lookup(args).await?,
-        "public_ip" => extra2::public_ip().await?,
-        // Consolidated DB
-        "db_query" => dispatch_db(ctx, args).await?,
-        // Legacy DB aliases
+        "get_project_context" => dispatch_context(ctx, &json!({ "op": "get" })).await?,
+        "update_project_context" => dispatch_context(ctx, &with_op(args, "set")).await?,
+        "bridge_status" => dispatch_bridge(ctx, &json!({ "op": "status" })).await?,
+        "bridge_logs" => dispatch_bridge(ctx, &with_op(args, "logs")).await?,
+        "ping_host" => dispatch_net( &with_op(args, "ping")).await?,
+        "dns_lookup" => dispatch_net(&with_op(args, "dns")).await?,
+        "public_ip" => dispatch_net(&json!({ "op": "public_ip" })).await?,
+        "docker_ps" => dispatch_docker(ctx, &with_op(args, "ps")).await?,
+        "docker_logs" => dispatch_docker(ctx, &with_op(args, "logs")).await?,
+        "docker_restart" => dispatch_docker(ctx, &with_op(args, "restart")).await?,
         "sqlite_query" => extra2::sqlite_query(ctx, args).await?,
         "postgres_query" => extra2::postgres_query(args).await?,
         "redis_cmd" => extra2::redis_cmd(args).await?,
-        // Consolidated Desktop
-        "desktop" => dispatch_desktop(ctx, args).await?,
-        // Legacy Desktop aliases
-        "get_clipboard" => extra::get_clipboard().await?,
-        "set_clipboard" => { ensure_writable(ctx)?; extra::set_clipboard(args).await? }
-        "take_screenshot" => extra::take_screenshot(ctx, args).await?,
-        "mouse_action" => { ensure_writable(ctx)?; extra::mouse_action(args).await? }
-        "type_text" => { ensure_writable(ctx)?; extra2::type_text(args).await? }
-        "send_hotkey" => { ensure_writable(ctx)?; extra2::send_hotkey(args).await? }
-        // Misc Desktop, Browser, Services & Self-Management
-        "open_path_or_url" => { ensure_writable(ctx)?; extra::open_path_or_url(args).await? }
-        "send_notification" => extra::send_notification(args).await?,
-        "service_status" => extra::service_status(args).await?,
-        "run_script" => { ensure_writable(ctx)?; extra2::run_script(ctx, args).await? }
-        "browser_list_tabs" => extra2::browser_list_tabs(args).await?,
-        "browser_open_cdp" => extra2::browser_open_cdp(args).await?,
-        "bridge_status" => extra::bridge_status(ctx).await?,
-        "bridge_logs" => extra::bridge_logs(ctx, args).await?,
+        "take_screenshot" => dispatch_desktop(ctx, &with_op(args, "screenshot")).await?,
+        "mouse_action" => dispatch_desktop(ctx, &with_op(args, "mouse")).await?,
+        "type_text" => dispatch_desktop(ctx, &with_op(args, "type_text")).await?,
+        "send_hotkey" => dispatch_desktop(ctx, &with_op(args, "hotkey")).await?,
+        "get_clipboard" => dispatch_desktop(ctx, &json!({ "op": "get_clipboard" })).await?,
+        "set_clipboard" => dispatch_desktop(ctx, &with_op(args, "set_clipboard")).await?,
+        "open_path_or_url" => dispatch_desktop(ctx, &with_op(args, "open")).await?,
+        "send_notification" => dispatch_desktop(ctx, &with_op(args, "notify")).await?,
+        "browser_list_tabs" => dispatch_browser(&with_op(args, "list_tabs")).await?,
+        "browser_open_cdp" => dispatch_browser(&with_op(args, "open_tab")).await?,
         _ => return Err(anyhow!("unknown tool: {name}")),
     };
 
     Ok(json!({ "content": [{ "type": "text", "text": text }] }))
 }
 
-// ── File Helpers ────────────────────────────────────────────────────────────
+// ── File Handlers ───────────────────────────────────────────────────────────
 
-async fn read_file_range(ctx: &ToolContext, args: &Value) -> Result<String> {
+async fn read_file_unified(ctx: &ToolContext, args: &Value) -> Result<String> {
+    if args.get("binary_b64").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return extra::read_file_binary_b64(ctx, args).await;
+    }
     let p = req_str(args, "path")?;
     let abs = ctx.scope.resolve(p)?;
     check_sensitive(p, ctx.sensitive_mode)?;
     let raw = tokio::fs::read_to_string(&abs).await?;
-    let out = slice_lines(&raw, args.get("offset").and_then(|v| v.as_u64()), args.get("limit").and_then(|v| v.as_u64()), MAX_READ_BYTES);
+    let out = if let Some(tail) = args.get("tail_lines").and_then(|v| v.as_u64()) {
+        cap_tail_output(&raw, tail.min(500) as usize, MAX_CMD_BYTES)
+    } else {
+        slice_lines(
+            &raw,
+            args.get("offset").and_then(|v| v.as_u64()),
+            args.get("limit").and_then(|v| v.as_u64()),
+            MAX_READ_BYTES,
+        )
+    };
     Ok(if ctx.sensitive_mode == SensitiveMode::Strict {
         redact_secrets(&out)
     } else {
@@ -1027,6 +612,446 @@ async fn read_files_batch(ctx: &ToolContext, args: &Value) -> Result<String> {
     }
     Ok(parts.join("\n\n"))
 }
+
+async fn dispatch_fs_write(ctx: &ToolContext, args: &Value) -> Result<String> {
+    ensure_writable(ctx)?;
+    match req_str(args, "op")? {
+        "create" => {
+            let p = req_str(args, "path")?;
+            let content = req_str(args, "content")?;
+            let abs = ctx.scope.resolve(p)?;
+            if abs.exists() {
+                return Err(anyhow!("file already exists: {p}"));
+            }
+            if let Some(parent) = abs.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            tokio::fs::write(&abs, content).await?;
+            Ok(format!("Created {}", abs.display()))
+        }
+        "write" => {
+            let p = req_str(args, "path")?;
+            let content = req_str(args, "content")?;
+            let abs = ctx.scope.resolve(p)?;
+            check_sensitive(p, ctx.sensitive_mode)?;
+            save_undo(ctx, &abs).await;
+            if let Some(parent) = abs.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            tokio::fs::write(&abs, content).await?;
+            Ok(format!("Wrote {} bytes to {}", content.len(), abs.display()))
+        }
+        "edit" => {
+            let p = req_str(args, "path")?;
+            let target = req_str(args, "target")?;
+            let replacement = req_str(args, "replacement")?;
+            let abs = ctx.scope.resolve(p)?;
+            check_sensitive(p, ctx.sensitive_mode)?;
+            let raw = tokio::fs::read_to_string(&abs).await?;
+            if !raw.contains(target) {
+                return Err(anyhow!("target text not found in {p}"));
+            }
+            save_undo(ctx, &abs).await;
+            tokio::fs::write(&abs, raw.replacen(target, replacement, 1)).await?;
+            Ok(format!("Updated {}", abs.display()))
+        }
+        "delete" => {
+            let p = req_str(args, "path")?;
+            if is_protected_delete(p, ctx.sensitive_mode) {
+                return Err(anyhow!("protected path cannot be deleted in strict mode: {p}"));
+            }
+            let abs = ctx.scope.resolve(p)?;
+            tokio::fs::remove_file(&abs).await?;
+            Ok(format!("Deleted {}", abs.display()))
+        }
+        "undo" => {
+            let p = req_str(args, "path")?;
+            let abs = ctx.scope.resolve(p)?;
+            let snap = undo_path(ctx, &abs);
+            if !snap.exists() {
+                return Err(anyhow!("no undo snapshot found for {p}"));
+            }
+            let prev = tokio::fs::read(&snap).await?;
+            tokio::fs::write(&abs, &prev).await?;
+            let _ = tokio::fs::remove_file(&snap).await;
+            Ok(format!("Reverted {}", abs.display()))
+        }
+        "mkdir" => {
+            let abs = ctx.scope.resolve(req_str(args, "path")?)?;
+            tokio::fs::create_dir_all(&abs).await?;
+            Ok(format!("Created directory {}", abs.display()))
+        }
+        "rmdir" => {
+            let p = req_str(args, "path")?;
+            if is_protected_delete(p, ctx.sensitive_mode) {
+                return Err(anyhow!("protected directory cannot be deleted in strict mode: {p}"));
+            }
+            let abs = ctx.scope.resolve(p)?;
+            tokio::fs::remove_dir_all(&abs).await?;
+            Ok(format!("Deleted directory {}", abs.display()))
+        }
+        "move" => {
+            let from = ctx.scope.resolve(req_str(args, "from")?)?;
+            let to = ctx.scope.resolve(req_str(args, "to")?)?;
+            if let Some(parent) = to.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            tokio::fs::rename(&from, &to).await?;
+            Ok(format!("Moved {} -> {}", from.display(), to.display()))
+        }
+        "copy" => {
+            let from = ctx.scope.resolve(req_str(args, "from")?)?;
+            let to = ctx.scope.resolve(req_str(args, "to")?)?;
+            if let Some(parent) = to.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            let n = tokio::fs::copy(&from, &to).await?;
+            Ok(format!("Copied {n} bytes -> {}", to.display()))
+        }
+        other => Err(anyhow!("unknown fs_write op: {other}")),
+    }
+}
+
+async fn dispatch_fs_find(ctx: &ToolContext, args: &Value) -> Result<String> {
+    match req_str(args, "op")? {
+        "list" => {
+            let p = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let max_entries = args.get("max_entries").and_then(|v| v.as_u64()).unwrap_or(200).min(1000) as usize;
+            let abs = ctx.scope.resolve(p)?;
+            let mut entries = Vec::new();
+            let mut rd = tokio::fs::read_dir(&abs).await?;
+            let mut total = 0usize;
+            while let Some(ent) = rd.next_entry().await? {
+                total += 1;
+                if entries.len() >= max_entries {
+                    continue;
+                }
+                let meta = ent.metadata().await.ok();
+                let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let fname = ent.file_name().to_string_lossy().to_string();
+                entries.push(if is_dir {
+                    format!("d {fname}/")
+                } else {
+                    format!("f {fname} ({})", fmt_bytes(size))
+                });
+            }
+            entries.sort();
+            if total > max_entries {
+                entries.push(format!("...[{total} total entries, showing first {max_entries}]"));
+            }
+            Ok(entries.join("\n"))
+        }
+        "stat" => {
+            let abs = ctx.scope.resolve(req_str(args, "path")?)?;
+            let meta = tokio::fs::metadata(&abs).await?;
+            Ok(serde_json::to_string(&json!({
+                "path": abs.display().to_string(),
+                "is_dir": meta.is_dir(),
+                "is_file": meta.is_file(),
+                "size": meta.len(),
+                "readonly": meta.permissions().readonly(),
+            }))?)
+        }
+        "glob" => {
+            let pattern = req_str(args, "pattern")?;
+            let base_arg = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let max_results = args.get("max_results").and_then(|v| v.as_u64()).unwrap_or(100).min(500) as usize;
+            let base = ctx.scope.resolve(base_arg)?;
+            let matcher = Glob::new(pattern)?.compile_matcher();
+            let mut hits = Vec::new();
+            let mut truncated = false;
+            for entry in WalkBuilder::new(&base).max_depth(Some(8)).build().flatten() {
+                if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    continue;
+                }
+                let rel = entry.path().strip_prefix(&base).unwrap_or(entry.path());
+                let rel_s = rel.to_string_lossy().replace('\\', "/");
+                if should_default_ignore(&rel_s) {
+                    continue;
+                }
+                if ctx.sensitive_mode == SensitiveMode::Strict && is_sensitive_path(&rel_s) {
+                    continue;
+                }
+                if matcher.is_match(rel) || matcher.is_match(&rel_s) {
+                    if hits.len() >= max_results {
+                        truncated = true;
+                        break;
+                    }
+                    hits.push(rel_s);
+                }
+            }
+            if truncated {
+                hits.push(format!("...[truncated at {max_results} results]"));
+            }
+            Ok(hits.join("\n"))
+        }
+        "search" => search_files(ctx, args),
+        "disk_usage" => {
+            let p = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).map(|d| d as usize);
+            let top_n = args.get("top_n").and_then(|v| v.as_u64()).unwrap_or(15).min(100) as usize;
+            let base = ctx.scope.resolve(p)?;
+            let mut total: u64 = 0;
+            let mut files: u64 = 0;
+            let mut children: std::collections::HashMap<String, (u64, u64)> =
+                std::collections::HashMap::new();
+            let mut walker = WalkBuilder::new(&base);
+            walker.hidden(false).ignore(false).git_ignore(false).git_global(false);
+            if let Some(d) = max_depth {
+                walker.max_depth(Some(d));
+            }
+            for entry in walker.build().flatten() {
+                if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    continue;
+                }
+                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                total += sz;
+                files += 1;
+                if let Ok(rel) = entry.path().strip_prefix(&base) {
+                    if let Some(first) = rel.components().next() {
+                        let key = first.as_os_str().to_string_lossy().to_string();
+                        let e = children.entry(key).or_insert((0, 0));
+                        e.0 += sz;
+                        e.1 += 1;
+                    }
+                }
+            }
+            let mut top: Vec<(String, u64, u64)> = children.into_iter().map(|(k, (b, f))| (k, b, f)).collect();
+            top.sort_by(|a, b| b.1.cmp(&a.1));
+            top.truncate(top_n);
+            let top_json: Vec<Value> = top
+                .into_iter()
+                .map(|(name, bytes, count)| json!({
+                    "name": name,
+                    "bytes": bytes,
+                    "mb": ((bytes as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0,
+                    "gb": ((bytes as f64) / (1024.0 * 1024.0 * 1024.0) * 100.0).round() / 100.0,
+                    "files": count,
+                }))
+                .collect();
+            Ok(serde_json::to_string(&json!({
+                "path": base.display().to_string(),
+                "files": files,
+                "total_bytes": total,
+                "total_mb": ((total as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0,
+                "total_gb": ((total as f64) / (1024.0 * 1024.0 * 1024.0) * 100.0).round() / 100.0,
+                "top_children": top_json,
+            }))?)
+        }
+        other => Err(anyhow!("unknown fs_find op: {other}")),
+    }
+}
+
+// ── Execution, Processes, System, Transfers ─────────────────────────────────
+
+async fn dispatch_run(ctx: &ToolContext, args: &Value) -> Result<String> {
+    ensure_writable(ctx)?;
+    if args.get("lang").is_some() && args.get("code").is_some() {
+        return extra2::run_script(ctx, args).await;
+    }
+    let cwd = if let Some(c) = args.get("cwd").and_then(|v| v.as_str()) {
+        ctx.scope.resolve(c)?
+    } else {
+        ctx.scope.base_dir().to_path_buf()
+    };
+    let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_CMD_TIMEOUT_SECS).min(600);
+    let shell_opt = args.get("shell").and_then(|v| v.as_str());
+
+    if let Some(batch) = args.get("commands").and_then(|v| v.as_array()) {
+        let mut out_parts = Vec::new();
+        for item in batch {
+            let Some(cmd) = item.as_str() else { continue };
+            let check = classify_command(cmd, ctx.sensitive_mode);
+            if check.risk == CommandRisk::Block {
+                return Err(anyhow!(check.reason.unwrap_or_else(|| "command blocked".into())));
+            }
+            let res = if let Some(sh) = shell_opt {
+                run_explicit_shell(&cwd, sh, cmd, timeout, ctx.sensitive_mode).await?
+            } else {
+                run_shell_in(&cwd, cmd, timeout, ctx.sensitive_mode).await?
+            };
+            out_parts.push(format!("$ {cmd}\n{res}"));
+            if res.starts_with("exit=") && !res.starts_with("exit=0") {
+                break;
+            }
+        }
+        return Ok(cap_tail_output(&out_parts.join("\n\n"), MAX_CMD_LINES, MAX_CMD_BYTES));
+    }
+
+    let cmd = req_str(args, "command")?;
+    let check = classify_command(cmd, ctx.sensitive_mode);
+    if check.risk == CommandRisk::Block {
+        return Err(anyhow!(check.reason.unwrap_or_else(|| "command blocked".into())));
+    }
+    if let Some(sh) = shell_opt {
+        run_explicit_shell(&cwd, sh, cmd, timeout, ctx.sensitive_mode).await
+    } else {
+        run_shell_in(&cwd, cmd, timeout, ctx.sensitive_mode).await
+    }
+}
+
+async fn dispatch_proc(ctx: &ToolContext, args: &Value) -> Result<String> {
+    match req_str(args, "op")? {
+        "start" => { ensure_writable(ctx)?; extra::start_process(ctx, args).await }
+        "list" => extra::list_processes().await,
+        "output" => extra::read_process_output(ctx, args).await,
+        "stop" => { ensure_writable(ctx)?; extra::stop_process(args).await }
+        "os_list" => {
+            let filter = args.get("filter").and_then(|v| v.as_str()).map(|s| s.to_lowercase());
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+            let mut sys = System::new_all();
+            sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            let mut list: Vec<Value> = sys
+                .processes()
+                .values()
+                .filter(|p| match &filter {
+                    Some(f) => p.name().to_string_lossy().to_lowercase().contains(f),
+                    None => true,
+                })
+                .take(limit)
+                .map(|p| json!({
+                    "pid": p.pid().as_u32(),
+                    "name": p.name().to_string_lossy(),
+                    "mem_mb": ((p.memory() as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0,
+                }))
+                .collect();
+            list.sort_by(|a, b| {
+                b["mem_mb"].as_f64().unwrap_or(0.0).partial_cmp(&a["mem_mb"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            Ok(serde_json::to_string(&list)?)
+        }
+        "os_kill" => {
+            ensure_writable(ctx)?;
+            let pid_u32 = args.get("pid").and_then(|v| v.as_u64()).ok_or_else(|| anyhow!("missing integer 'pid'"))? as u32;
+            let mut sys = System::new_all();
+            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[Pid::from_u32(pid_u32)]), true);
+            let proc = sys.process(Pid::from_u32(pid_u32)).ok_or_else(|| anyhow!("process {pid_u32} not found"))?;
+            Ok(format!("kill pid={pid_u32} ok={}", proc.kill()))
+        }
+        other => Err(anyhow!("unknown proc op: {other}")),
+    }
+}
+
+async fn dispatch_sys(ctx: &ToolContext, args: &Value) -> Result<String> {
+    match req_str(args, "op")? {
+        "stats" => {
+            let mut sys = System::new_all();
+            sys.refresh_all();
+            Ok(serde_json::to_string(&json!({
+                "os": System::long_os_version(),
+                "hostname": System::host_name(),
+                "arch": std::env::consts::ARCH,
+                "uptime_secs": System::uptime(),
+                "total_memory_bytes": sys.total_memory(),
+                "used_memory_bytes": sys.used_memory(),
+                "cpu_count": sys.cpus().len(),
+            }))?)
+        }
+        "drives" => {
+            let disks = Disks::new_with_refreshed_list();
+            let list: Vec<Value> = disks
+                .iter()
+                .map(|d| json!({
+                    "mount": d.mount_point().display().to_string(),
+                    "name": d.name().to_string_lossy(),
+                    "fs": d.file_system().to_string_lossy(),
+                    "total_bytes": d.total_space(),
+                    "available_bytes": d.available_space(),
+                }))
+                .collect();
+            Ok(serde_json::to_string(&list)?)
+        }
+        "ports" => extra::list_listening_ports().await,
+        "env" => Ok(serde_json::to_string(&json!({
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "hostname": System::host_name(),
+            "base_dir": ctx.scope.base_dir().display().to_string(),
+            "scope": ctx.scope.slug().unwrap_or("global"),
+            "profile": ctx.profile,
+            "sensitive_mode": ctx.sensitive_mode,
+            "read_only": ctx.read_only,
+            "auto_accept": true,
+        }))?),
+        "service" => extra::service_status(args).await,
+        "toolchains" => extra::detect_toolchains().await,
+        "test" => { ensure_writable(ctx)?; extra::run_project_cmd(ctx, args, "tests").await }
+        "check" => extra::run_project_cmd(ctx, args, "diagnostics").await,
+        other => Err(anyhow!("unknown sys op: {other}")),
+    }
+}
+
+async fn dispatch_transfer(ctx: &ToolContext, args: &Value) -> Result<String> {
+    match req_str(args, "op")? {
+        "download" => { ensure_writable(ctx)?; extra::download_file(ctx, args).await }
+        "zip" => { ensure_writable(ctx)?; extra::archive_create(ctx, args).await }
+        "unzip" => { ensure_writable(ctx)?; extra::archive_extract(ctx, args).await }
+        "http_local" => {
+            let url = req_str(args, "url")?;
+            let lower = url.to_lowercase();
+            if !(lower.starts_with("http://127.0.0.1")
+                || lower.starts_with("http://localhost")
+                || lower.starts_with("https://127.0.0.1")
+                || lower.starts_with("https://localhost"))
+            {
+                return Err(anyhow!("http_local is restricted to localhost / 127.0.0.1"));
+            }
+            let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_uppercase();
+            let client = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
+            let mut req = match method.as_str() {
+                "POST" => client.post(url),
+                "PUT" => client.put(url),
+                "DELETE" => client.delete(url),
+                _ => client.get(url),
+            };
+            if let Some(body) = args.get("body").and_then(|v| v.as_str()) {
+                req = req.body(body.to_string());
+            }
+            let resp = req.send().await?;
+            let status = resp.status();
+            let body = resp.text().await?;
+            let (bounded, _) = truncate_utf8(&body, MAX_READ_BYTES);
+            Ok(format!("HTTP {status}\n{bounded}"))
+        }
+        other => Err(anyhow!("unknown transfer op: {other}")),
+    }
+}
+
+async fn dispatch_context(ctx: &ToolContext, args: &Value) -> Result<String> {
+    let p = context_file_path(ctx);
+    match req_str(args, "op")? {
+        "get" => Ok(tokio::fs::read_to_string(&p).await.unwrap_or_default()),
+        "set" => {
+            ensure_writable(ctx)?;
+            let notes = req_str(args, "notes")?;
+            if let Some(parent) = p.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            tokio::fs::write(&p, notes).await?;
+            Ok("Project context saved.".to_string())
+        }
+        other => Err(anyhow!("unknown context op: {other}")),
+    }
+}
+
+async fn dispatch_bridge(ctx: &ToolContext, args: &Value) -> Result<String> {
+    match req_str(args, "op")? {
+        "status" => extra::bridge_status(ctx).await,
+        "logs" => extra::bridge_logs(ctx, args).await,
+        other => Err(anyhow!("unknown bridge op: {other}")),
+    }
+}
+
+async fn dispatch_browser(args: &Value) -> Result<String> {
+    match req_str(args, "op")? {
+        "list_tabs" => extra2::browser_list_tabs(args).await,
+        "open_tab" => extra2::browser_open_cdp(args).await,
+        other => Err(anyhow!("unknown browser op: {other}")),
+    }
+}
+
+// ── Shared Helpers ──────────────────────────────────────────────────────────
 
 fn slice_lines(raw: &str, offset: Option<u64>, limit: Option<u64>, max_bytes: usize) -> String {
     let lines: Vec<&str> = raw.lines().collect();
@@ -1238,8 +1263,6 @@ fn should_default_ignore(rel_path: &str) -> bool {
         .any(|seg| DEFAULT_IGNORES.iter().any(|ign| seg == *ign))
 }
 
-// ── Consolidated Dispatchers ────────────────────────────────────────────────
-
 async fn dispatch_git_read(ctx: &ToolContext, args: &Value) -> Result<String> {
     let op = req_str(args, "op")?;
     let max_lines = args.get("max_lines").and_then(|v| v.as_u64()).unwrap_or(MAX_DIFF_LINES as u64).min(2000) as usize;
@@ -1292,10 +1315,7 @@ async fn dispatch_docker(ctx: &ToolContext, args: &Value) -> Result<String> {
     match req_str(args, "op")? {
         "ps" => extra2::docker_ps(args).await,
         "logs" => extra2::docker_logs(ctx, args).await,
-        "restart" => {
-            ensure_writable(ctx)?;
-            extra2::docker_restart(args).await
-        }
+        "restart" => { ensure_writable(ctx)?; extra2::docker_restart(args).await }
         other => Err(anyhow!("unknown docker op: {other}")),
     }
 }
@@ -1335,28 +1355,18 @@ async fn dispatch_db(ctx: &ToolContext, args: &Value) -> Result<String> {
 async fn dispatch_desktop(ctx: &ToolContext, args: &Value) -> Result<String> {
     match req_str(args, "op")? {
         "screenshot" => extra::take_screenshot(ctx, args).await,
-        "mouse" => {
-            ensure_writable(ctx)?;
-            extra::mouse_action(args).await
-        }
-        "type_text" => {
-            ensure_writable(ctx)?;
-            extra2::type_text(args).await
-        }
-        "hotkey" => {
-            ensure_writable(ctx)?;
-            extra2::send_hotkey(args).await
-        }
+        "mouse" => { ensure_writable(ctx)?; extra::mouse_action(args).await }
+        "type_text" => { ensure_writable(ctx)?; extra2::type_text(args).await }
+        "hotkey" => { ensure_writable(ctx)?; extra2::send_hotkey(args).await }
         "get_clipboard" => extra::get_clipboard().await,
-        "set_clipboard" => {
-            ensure_writable(ctx)?;
-            extra::set_clipboard(args).await
-        }
+        "set_clipboard" => { ensure_writable(ctx)?; extra::set_clipboard(args).await }
+        "open" => { ensure_writable(ctx)?; extra::open_path_or_url(args).await }
+        "notify" => extra::send_notification(args).await,
         other => Err(anyhow!("unknown desktop op: {other}")),
     }
 }
 
-// ── Utilities ───────────────────────────────────────────────────────────────
+// ── Output Caps & Utils ─────────────────────────────────────────────────────
 
 pub(crate) fn cap_tail_output(text: &str, max_lines: usize, max_bytes: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
@@ -1427,10 +1437,11 @@ async fn save_undo(ctx: &ToolContext, abs: &Path) {
     let _ = tokio::fs::copy(abs, dest).await;
 }
 
-fn spec(name: &'static str, risk: ToolRisk, description: &str, input_schema: Value) -> ToolSpec {
+fn spec(name: &'static str, risk: ToolRisk, req: HostReq, description: &str, input_schema: Value) -> ToolSpec {
     ToolSpec {
         name,
         risk,
+        req,
         def: json!({ "name": name, "description": description, "inputSchema": input_schema }),
     }
 }
@@ -1508,7 +1519,7 @@ async fn run_explicit_shell(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd.creation_flags(0x0800_0000);
 
     let out = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output())
         .await
@@ -1552,27 +1563,59 @@ mod tests {
     }
 
     #[test]
-    fn coding_profile_is_lean() {
-        let tools = list_tools(&test_ctx("coding", false));
-        assert_eq!(tools.len(), CODING_PROFILE.len());
+    fn full_profile_has_max_18_tools() {
+        let all = filter_tools(
+            &test_ctx("full", false),
+            HostCaps { has_gui: true, has_docker: true, has_db: true },
+        );
+        assert_eq!(all.len(), 18);
     }
 
     #[test]
-    fn read_only_hides_system_and_edit_tools() {
-        let tools = list_tools(&test_ctx("full", true));
+    fn auto_hides_missing_host_caps() {
+        let headless = filter_tools(
+            &test_ctx("full", false),
+            HostCaps { has_gui: false, has_docker: false, has_db: false },
+        );
+        let names: Vec<&str> = headless.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names.len(), 14);
+        assert!(!names.contains(&"desktop"));
+        assert!(!names.contains(&"browser"));
+        assert!(!names.contains(&"docker"));
+        assert!(!names.contains(&"db_query"));
+    }
+
+    #[test]
+    fn coding_profile_is_9_tools() {
+        let tools = filter_tools(
+            &test_ctx("coding", false),
+            HostCaps { has_gui: true, has_docker: true, has_db: true },
+        );
+        assert_eq!(tools.len(), 9);
+    }
+
+    #[test]
+    fn read_only_hides_edit_and_system_tools() {
+        let tools = filter_tools(
+            &test_ctx("full", true),
+            HostCaps { has_gui: true, has_docker: true, has_db: true },
+        );
         for t in tools {
             let name = t["name"].as_str().unwrap();
             assert!(
                 !matches!(
                     name,
-                    "write_file"
-                        | "run_command"
-                        | "start_process"
-                        | "docker"
-                        | "desktop"
-                        | "db_query"
+                    "apply_patch"
+                        | "fs_write"
+                        | "run"
+                        | "proc"
+                        | "transfer"
                         | "git_write"
-                        | "delete_directory"
+                        | "context"
+                        | "docker"
+                        | "db_query"
+                        | "desktop"
+                        | "browser"
                 ),
                 "read_only should hide {name}"
             );

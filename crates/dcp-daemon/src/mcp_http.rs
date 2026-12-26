@@ -29,6 +29,11 @@ pub fn build_mcp_router(state: Arc<AppState>, expose_ui: bool) -> Router {
             "/dcp/p/{profile}",
             post(mcp_profile_post).get(mcp_get).delete(mcp_delete),
         )
+        .route("/dcp/coding", post(mcp_shorthand_coding).get(mcp_get).delete(mcp_delete))
+        .route("/dcp/ops", post(mcp_shorthand_ops).get(mcp_get).delete(mcp_delete))
+        .route("/dcp/db", post(mcp_shorthand_db).get(mcp_get).delete(mcp_delete))
+        .route("/dcp/desktop", post(mcp_shorthand_desktop).get(mcp_get).delete(mcp_delete))
+        .route("/dcp/full", post(mcp_shorthand_full).get(mcp_get).delete(mcp_delete))
         // Backwards-compatible aliases
         .route("/mcp", post(mcp_root_post).get(mcp_get).delete(mcp_delete))
         .route(
@@ -214,6 +219,32 @@ async fn mcp_profile_post(
     };
     let scope_req = format!("p/{profile_name}");
     handle_mcp_rpc(state, headers, query, body, &scope_req, Some(scope_req.as_str()), ctx).await
+}
+
+async fn mcp_shorthand_coding(
+    state: State<Arc<AppState>>, headers: HeaderMap, query: Query<HashMap<String, String>>, body: Json<Value>,
+) -> Response {
+    mcp_profile_post(state, Path("coding".to_string()), headers, query, body).await
+}
+async fn mcp_shorthand_ops(
+    state: State<Arc<AppState>>, headers: HeaderMap, query: Query<HashMap<String, String>>, body: Json<Value>,
+) -> Response {
+    mcp_profile_post(state, Path("ops".to_string()), headers, query, body).await
+}
+async fn mcp_shorthand_db(
+    state: State<Arc<AppState>>, headers: HeaderMap, query: Query<HashMap<String, String>>, body: Json<Value>,
+) -> Response {
+    mcp_profile_post(state, Path("db".to_string()), headers, query, body).await
+}
+async fn mcp_shorthand_desktop(
+    state: State<Arc<AppState>>, headers: HeaderMap, query: Query<HashMap<String, String>>, body: Json<Value>,
+) -> Response {
+    mcp_profile_post(state, Path("desktop".to_string()), headers, query, body).await
+}
+async fn mcp_shorthand_full(
+    state: State<Arc<AppState>>, headers: HeaderMap, query: Query<HashMap<String, String>>, body: Json<Value>,
+) -> Response {
+    mcp_profile_post(state, Path("full".to_string()), headers, query, body).await
 }
 
 #[allow(clippy::too_many_arguments)]

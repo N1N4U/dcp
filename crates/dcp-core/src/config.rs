@@ -158,7 +158,7 @@ impl Default for DcpConfig {
             sensitive_mode: SensitiveMode::Strict,
             retry_interval_secs: DEFAULT_RETRY_SECS,
             keep_awake: false,
-            default_profile: "coding".to_string(),
+            default_profile: "full".to_string(),
             blocked_tools: Vec::new(),
             data_dir,
             routes: BTreeMap::new(),

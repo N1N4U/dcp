@@ -689,18 +689,18 @@
             <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
               <div>
                 <div style="color:#fff;font-weight:500">Default Tool Profile</div>
-                <div class="muted" style="font-size:12px">Controls which tools /dcp exposes (or use /dcp/p/coding, /ops, /db, /desktop, /full).</div>
+                <div class="muted" style="font-size:12px">Auto-hides unavailable OS/CLI tools. Shorthands: /dcp/coding, /ops, /db, /desktop, /full.</div>
               </div>
               <select
-                value={status?.default_profile ?? "coding"}
+                value={status?.default_profile ?? "full"}
                 onchange={(e) => updateConfig({ default_profile: e.currentTarget.value })}
-                style="min-width:140px"
+                style="min-width:160px"
               >
-                <option value="coding">coding (13 tools)</option>
-                <option value="ops">ops (coding + server)</option>
+                <option value="full">full (14–18 tools)</option>
+                <option value="coding">coding (9 tools)</option>
+                <option value="ops">ops (no desktop)</option>
                 <option value="db">db (databases)</option>
                 <option value="desktop">desktop (GUI + CDP)</option>
-                <option value="full">full (all tools)</option>
               </select>
             </div>
             <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
