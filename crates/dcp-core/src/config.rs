@@ -46,6 +46,8 @@ pub struct DcpConfig {
     pub retry_interval_secs: u64,
     /// Opt-in stay-awake toggle to resist OS sleep while daemon is running.
     pub keep_awake: bool,
+    /// Active built-in tool profile for `/dcp` and `/dcp/d/{slug}` (`coding`, `ops`, `db`, `desktop`, `full`).
+    pub default_profile: String,
     /// Optional explicit blocklist of MCP tool names.
     pub blocked_tools: Vec<String>,
     /// Data directory for encrypted secrets, OAuth state, project context, and audit logs.
@@ -77,6 +79,8 @@ pub struct ProfileConfig {
     pub read_only: bool,
     #[serde(default)]
     pub blocked_tools: Vec<String>,
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
     #[serde(default)]
     pub root: Option<PathBuf>,
 }
@@ -154,6 +158,7 @@ impl Default for DcpConfig {
             sensitive_mode: SensitiveMode::Strict,
             retry_interval_secs: DEFAULT_RETRY_SECS,
             keep_awake: false,
+            default_profile: "coding".to_string(),
             blocked_tools: Vec::new(),
             data_dir,
             routes: BTreeMap::new(),

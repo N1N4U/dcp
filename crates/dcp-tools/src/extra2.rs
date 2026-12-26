@@ -57,16 +57,18 @@ pub async fn docker_logs(ctx: &ToolContext, args: &Value) -> Result<String> {
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("missing 'container'"))?;
     let tail = args.get("tail").and_then(|v| v.as_u64()).unwrap_or(100).min(1000);
+    let max_lines = args.get("max_lines").and_then(|v| v.as_u64()).unwrap_or(200).min(1000) as usize;
     let raw = run_cli(
         "sh_or_cmd",
         &format!("docker logs --tail {tail} {container} 2>&1 || podman logs --tail {tail} {container} 2>&1"),
         20,
     )
     .await?;
+    let bounded = crate::cap_tail_output(&raw, max_lines, 16 * 1024);
     Ok(if ctx.sensitive_mode == SensitiveMode::Strict {
-        redact_secrets(&raw)
+        redact_secrets(&bounded)
     } else {
-        raw
+        bounded
     })
 }
 

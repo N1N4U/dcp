@@ -183,6 +183,7 @@ async fn api_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         "mcp_port": cfg.mcp_port,
         "expose_ui": cfg.expose_ui,
         "sensitive_mode": cfg.sensitive_mode,
+        "default_profile": cfg.default_profile,
         "auto_accept": cfg.auto_accept,
         "retry_interval_secs": cfg.retry_interval_secs,
         "default_root": cfg.default_root,
@@ -200,6 +201,7 @@ async fn api_get_config(State(state): State<Arc<AppState>>) -> impl IntoResponse
 #[derive(Deserialize)]
 struct PatchConfig {
     sensitive_mode: Option<SensitiveMode>,
+    default_profile: Option<String>,
     auto_accept: Option<bool>,
     expose_ui: Option<bool>,
     retry_interval_secs: Option<u64>,
@@ -215,6 +217,12 @@ async fn api_put_config(
     let mut cfg = state.config.write().await;
     if let Some(m) = patch.sensitive_mode {
         cfg.sensitive_mode = m;
+    }
+    if let Some(p) = patch.default_profile {
+        let p = p.trim().to_lowercase();
+        if matches!(p.as_str(), "coding" | "ops" | "db" | "desktop" | "full") {
+            cfg.default_profile = p;
+        }
     }
     if let Some(v) = patch.auto_accept {
         cfg.auto_accept = v;

@@ -126,6 +126,8 @@ async fn mcp_root_post(
         },
         sensitive_mode: cfg.sensitive_mode,
         read_only: false,
+        profile: cfg.default_profile.clone(),
+        allowed_tools: Vec::new(),
         blocked_tools: cfg.blocked_tools.clone(),
         data_dir: cfg.data_dir.clone(),
     };
@@ -154,6 +156,8 @@ async fn mcp_route_post(
         },
         sensitive_mode: route.sensitive_mode.unwrap_or(cfg.sensitive_mode),
         read_only: route.read_only,
+        profile: cfg.default_profile.clone(),
+        allowed_tools: Vec::new(),
         blocked_tools: cfg.blocked_tools.clone(),
         data_dir: cfg.data_dir.clone(),
     };
@@ -169,13 +173,19 @@ async fn mcp_profile_post(
     Json(body): Json<Value>,
 ) -> Response {
     let cfg = state.config.read().await.clone();
-    let Some(profile) = cfg.profiles.get(&profile_name).cloned() else {
+    let is_builtin = matches!(
+        profile_name.as_str(),
+        "coding" | "ops" | "db" | "desktop" | "full"
+    );
+    let profile = cfg.profiles.get(&profile_name).cloned();
+    if profile.is_none() && !is_builtin {
         return (
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("unknown profile '/mcp/p/{profile_name}'") })),
+            Json(json!({ "error": format!("unknown profile '/dcp/p/{profile_name}'") })),
         )
             .into_response();
-    };
+    }
+    let profile = profile.unwrap_or_default();
     let mut blocked = cfg.blocked_tools.clone();
     blocked.extend(profile.blocked_tools);
     let scope = if let Some(root) = profile.root {
@@ -193,6 +203,12 @@ async fn mcp_profile_post(
         scope,
         sensitive_mode: profile.sensitive_mode.unwrap_or(cfg.sensitive_mode),
         read_only: profile.read_only,
+        profile: if is_builtin {
+            profile_name.clone()
+        } else {
+            cfg.default_profile.clone()
+        },
+        allowed_tools: profile.allowed_tools,
         blocked_tools: blocked,
         data_dir: cfg.data_dir.clone(),
     };

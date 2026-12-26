@@ -12,6 +12,7 @@ dcp-core = { path = "../dcp-core" }
 futures-util.workspace = true
 globset.workspace = true
 ignore.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

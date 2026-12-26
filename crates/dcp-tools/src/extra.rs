@@ -168,7 +168,7 @@ pub async fn read_process_output(ctx: &ToolContext, args: &Value) -> Result<Stri
             .ok_or_else(|| anyhow!("process '{name}' not found"))?
     };
     let text = output_arc.lock().await.clone();
-    let (bounded, _) = truncate_utf8(&text, 64 * 1024);
+    let bounded = crate::cap_tail_output(&text, 200, 16 * 1024);
     Ok(if ctx.sensitive_mode == SensitiveMode::Strict {
         redact_secrets(&bounded)
     } else {
@@ -301,13 +301,20 @@ fn detect_project_command(cwd: &Path, kind: &str) -> Result<String> {
         } else {
             "npm"
         };
-        return Ok(if kind == "tests" {
-            format!("{runner} test")
-        } else if runner == "npm" {
-            "npx tsc --noEmit".into()
-        } else {
-            format!("{runner} exec tsc --noEmit")
-        });
+        if kind == "tests" {
+            return Ok(format!("{runner} test"));
+        }
+        if cwd.join("tsconfig.json").exists() {
+            return Ok(if runner == "npm" {
+                "npx tsc --noEmit".into()
+            } else {
+                format!("{runner} exec tsc --noEmit")
+            });
+        }
+        if runner == "bun" {
+            return Ok("bun test --dry-run 2>&1 || bun --version".into());
+        }
+        return Ok(format!("{runner} run --if-present check"));
     }
     if cwd.join("go.mod").exists() {
         return Ok(if kind == "tests" {
