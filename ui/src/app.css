@@ -451,6 +451,29 @@ body,
   background: var(--err);
 }
 
+/* Top-Center Toast Notification */
+.toast-top {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  background: #242429;
+  border: 1px solid #3c3c46;
+  color: #fff;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.workbench-single.collapsed .sb-head {
+  justify-content: center;
+  padding: 0;
+}
+
 .status-rect {
   width: 100%;
   display: flex;

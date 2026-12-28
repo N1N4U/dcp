@@ -20,7 +20,18 @@
 
   let activeTab = $state("endpoints");
   let sidebarOpen = $state(true);
-  let dialog = $state(null); // null | "copy" | "key"
+  let dialog = $state(null); // null | "copy" | "key" | "revoke"
+  let revokeTarget = $state(null);
+  let selectedKeyId = $state("");
+  let keySecrets = $state({}); // id -> plaintext key created in this session
+  let toast = $state("");
+  let toastTimer = null;
+
+  function showToast(msg) {
+    toast = msg;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = ""), 2600);
+  }
   let flowing = $state(false);
   let flowTimer = null;
   let tunnelBusy = $state(false);
@@ -83,6 +94,16 @@
     const latest = sessions[sessions.length - 1];
     return latest?.client_name || latest?.actor || "Connected";
   });
+  let activeKeySecret = $derived(
+    (selectedKeyId && keySecrets[selectedKeyId]) || newKey || "dcp-YOUR_KEY"
+  );
+
+  function fmtActor(actor) {
+    if (!actor) return "unknown";
+    if (actor.startsWith("oauth:")) return "OAuth Client";
+    if (actor.startsWith("key:")) return actor.slice(4);
+    return actor;
+  }
 
   function fmtUptime(secs) {
     if (!secs && secs !== 0) return "—";
@@ -218,9 +239,11 @@
 
   async function stopTunnel() {
     tunnelBusy = true;
+    showToast("Stopping tunnel...");
     try {
       await apiFetch("/api/tunnel/stop", { method: "POST" });
       await refresh();
+      showToast("Tunnel stopped");
     } finally {
       tunnelBusy = false;
     }
@@ -228,9 +251,11 @@
 
   async function restartTunnel() {
     tunnelBusy = true;
+    showToast("Restarting tunnel...");
     try {
       await apiFetch("/api/tunnel/restart", { method: "POST" });
       await refresh();
+      showToast("Tunnel restarted");
     } finally {
       tunnelBusy = false;
     }
@@ -243,12 +268,30 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ label: keyLabel.trim(), scope: keyScope.trim(), ttl: keyTtl }),
     }).then((r) => r.json());
-    if (res.key) newKey = res.key;
+    if (res.key) {
+      newKey = res.key;
+      if (res.id) {
+        keySecrets = { ...keySecrets, [res.id]: res.key };
+        selectedKeyId = res.id;
+      }
+      showToast("API key created");
+    }
     await refresh();
   }
 
-  async function revokeKey(id) {
+  function promptRevoke(k) {
+    revokeTarget = k;
+    dialog = "revoke";
+  }
+
+  async function confirmRevoke() {
+    if (!revokeTarget) return;
+    const id = revokeTarget.id;
+    const label = revokeTarget.label;
+    dialog = null;
+    revokeTarget = null;
     await apiFetch(`/api/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
+    showToast(`Revoked key "${label}"`);
     await refresh();
   }
 
@@ -264,7 +307,20 @@
   function copy(text, tag) {
     navigator.clipboard?.writeText(text);
     copied = tag;
+    showToast("Copied to clipboard");
     setTimeout(() => (copied = ""), 1400);
+  }
+
+  async function pasteNgrokToken() {
+    try {
+      const txt = await navigator.clipboard?.readText();
+      if (txt) {
+        ngrokToken = txt.trim();
+        showToast("Pasted ngrok token");
+      }
+    } catch {
+      showToast("Press Ctrl+V to paste");
+    }
   }
 
   onMount(() => {
@@ -298,10 +354,17 @@
 </script>
 
 <div class="workbench-single {sidebarOpen ? '' : 'collapsed'}">
+  {#if toast}
+    <div class="toast-top">{toast}</div>
+  {/if}
   <!-- Single Merged Collapsible Sidebar -->
   <aside class="sidebar">
     <div class="sb-head">
-      <button class="sb-brand" title="Endpoints" onclick={() => (activeTab = "endpoints")}>
+      <button
+        class="sb-brand"
+        title={sidebarOpen ? "Overview" : "Expand sidebar"}
+        onclick={() => (sidebarOpen ? (activeTab = "endpoints") : (sidebarOpen = true))}
+      >
         <img src="/logo.png" alt="DCP" class="sb-logo" />
         {#if sidebarOpen}
           <div class="sb-brand-text">
@@ -310,19 +373,17 @@
           </div>
         {/if}
       </button>
-      <button
-        class="sb-toggle"
-        title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
-        onclick={() => (sidebarOpen = !sidebarOpen)}
-      >
-        <svg class="ic" viewBox="0 0 24 24">
-          {#if sidebarOpen}
+      {#if sidebarOpen}
+        <button
+          class="sb-toggle"
+          title="Collapse sidebar"
+          onclick={() => (sidebarOpen = false)}
+        >
+          <svg class="ic" viewBox="0 0 24 24">
             <polyline points="15 18 9 12 15 6" />
-          {:else}
-            <polyline points="9 18 15 12 9 6" />
-          {/if}
-        </svg>
-      </button>
+          </svg>
+        </button>
+      {/if}
     </div>
 
     {#if sidebarOpen}
@@ -330,7 +391,8 @@
         <div class="pane-label">Endpoint</div>
         <button
           class="ep-item {activeTab === 'endpoints' ? 'active' : ''}"
-          onclick={() => (activeTab = "endpoints")}
+          title="Connect AI Client"
+          onclick={() => (dialog = "copy")}
         >
           <span class="ep-dot {status?.tunnel.connected ? 'live' : ''}"></span>
           <span class="ep-text">{displayHost}</span>
@@ -371,13 +433,13 @@
 
     <div class="sb-foot">
       <button
-        class="sb-nav-btn update-nav {updateInfo?.update_available ? 'has-update' : ''}"
-        title="Check / Install Update"
-        onclick={() => (updateInfo?.update_available && updateInfo?.asset ? downloadUpdate() : (activeTab = "settings"))}
+        class="sb-nav-btn update-nav {activeTab === 'updates' ? 'active' : ''} {updateInfo?.update_available ? 'has-update' : ''}"
+        title="Updates"
+        onclick={() => (activeTab = "updates")}
       >
         <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
         {#if sidebarOpen}
-          <span>{updateInfo?.update_available ? "Install Update" : "Updates"}</span>
+          <span>{updateInfo?.update_available ? "Update Ready" : "Updates"}</span>
         {/if}
         {#if updateInfo?.update_available}<span class="upd-dot"></span>{/if}
       </button>
@@ -511,7 +573,7 @@
                     {#if expandedAudit[key]}
                       <div class="audit-detail">
                         <div class="row" style="gap:14px;font-size:11px">
-                          <span class="muted">Caller / Key: <span class="mono" style="color:#fff">{entry.actor ?? "unknown"}</span></span>
+                          <span class="muted">Caller: <span class="mono" style="color:#fff">{fmtActor(entry.actor)}</span></span>
                         </div>
                         {#if entry.args}
                           <div>
@@ -584,9 +646,11 @@
                 <input
                   class="grow"
                   type="password"
+                  autocomplete="off"
                   placeholder={tunnelInfo?.has_ngrok_token ? "Authtoken saved (paste to replace)" : "ngrok authtoken"}
                   bind:value={ngrokToken}
                 />
+                <button class="btn" type="button" onclick={pasteNgrokToken}>Paste</button>
               {/if}
               <button class="btn-primary" type="submit">Apply &amp; Restart</button>
               {#if notice}<span class="muted">{notice}</span>{/if}
@@ -600,15 +664,14 @@
               <div class="muted" style="padding:18px">No API keys created yet.</div>
             {:else}
               <table>
-                <thead><tr><th>Name</th><th>Scope</th><th>Prefix</th><th></th></tr></thead>
+                <thead><tr><th>Name</th><th>Scope</th><th></th></tr></thead>
                 <tbody>
                   {#each keys as k}
                     <tr>
                       <td style="color:#fff;font-weight:500">{k.label}</td>
                       <td class="mono muted">{k.scope}</td>
-                      <td class="mono muted">{k.prefix}…</td>
                       <td style="text-align:right">
-                        <button class="btn-danger" onclick={() => revokeKey(k.id)}>Revoke</button>
+                        <button class="btn-danger" onclick={() => promptRevoke(k)}>Revoke</button>
                       </td>
                     </tr>
                   {/each}
@@ -640,7 +703,7 @@
                     {#if expandedAudit[key]}
                       <div class="audit-detail">
                         <div class="row" style="gap:14px;font-size:11px">
-                          <span class="muted">Caller / Key: <span class="mono" style="color:#fff">{entry.actor ?? "unknown"}</span></span>
+                          <span class="muted">Caller: <span class="mono" style="color:#fff">{fmtActor(entry.actor)}</span></span>
                         </div>
                         {#if entry.args}
                           <div>
@@ -665,6 +728,38 @@
                 {/each}
               </div>
             {/if}
+          </section>
+
+        {:else if activeTab === "updates"}
+          <section class="card">
+            <div class="card-label">Updates</div>
+            <div class="row" style="justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--line)">
+              <div>
+                <div style="color:#fff;font-weight:500">Current Version</div>
+                <div class="mono muted" style="font-size:13px">{updateInfo?.current_version ?? "Checking..."}</div>
+              </div>
+              <span class={updateInfo?.update_available ? "pill-warn" : "pill-ok"}>
+                {updateInfo?.update_available ? "Update available" : "Up to date"}
+              </span>
+            </div>
+            <div class="row" style="justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--line)">
+              <div>
+                <div style="color:#fff;font-weight:500">Latest Release</div>
+                <div class="mono muted" style="font-size:13px">{updateInfo?.latest_version ?? "—"}</div>
+              </div>
+              <div class="row">
+                <button class="btn" disabled={updateBusy} onclick={checkUpdate}>{updateBusy ? "Checking..." : "Check Update"}</button>
+                {#if updateInfo?.asset && updateInfo?.update_available}
+                  <button class="btn-primary" disabled={updateBusy} onclick={downloadUpdate}>Install Update</button>
+                {/if}
+              </div>
+            </div>
+            {#if updateInfo?.error}
+              <div class="mono muted" style="margin-top:10px;color:var(--err)">{updateInfo.error}</div>
+            {/if}
+            <div class="muted" style="font-size:12px;margin-top:12px">
+              Updates download from GitHub Releases, verify SHA-256, preserve your tunnel settings, and reopen DCP automatically.
+            </div>
           </section>
 
         {:else if activeTab === "settings"}
@@ -770,11 +865,18 @@
         <div class="row" style="justify-content:space-between">
           <div>
             <div style="color:#fff;font-weight:500">Claude / ChatGPT (URL + API key)</div>
-            <div class="muted" style="font-size:11px">{newKey ? "Auto-filled with your newly created key" : "Replace dcp-YOUR_KEY with your saved key"}</div>
+            <div class="muted" style="font-size:11px">{activeKeySecret !== "dcp-YOUR_KEY" ? "Auto-filled with your selected key" : "Select a key created in this session or paste your key"}</div>
           </div>
-          <button class="btn" onclick={() => copy(`${baseUrl}?access_token=${newKey || "dcp-YOUR_KEY"}`, "c-cl")}>{copied === "c-cl" ? "Copied" : "Copy"}</button>
+          <button class="btn" onclick={() => copy(`${baseUrl}?access_token=${activeKeySecret}`, "c-cl")}>{copied === "c-cl" ? "Copied" : "Copy"}</button>
         </div>
-        <pre class="audit-pre" style="padding:7px 10px">{baseUrl}?access_token={newKey || "dcp-YOUR_KEY"}</pre>
+        {#if keys.length}
+          <select bind:value={selectedKeyId} style="width:100%">
+            {#each keys as k}
+              <option value={k.id}>{k.label} ({k.scope})</option>
+            {/each}
+          </select>
+        {/if}
+        <pre class="audit-pre" style="padding:7px 10px">{baseUrl}?access_token={activeKeySecret}</pre>
       </div>
 
       <div class="modal-block">
@@ -838,6 +940,24 @@
           <button class="btn" onclick={() => copy(newKey, "nkey")}>{copied === "nkey" ? "Copied" : "Copy"}</button>
         </div>
       {/if}
+    </div>
+  </div>
+{/if}
+
+{#if dialog === "revoke" && revokeTarget}
+  <div class="modal-backdrop" onclick={() => (dialog = null)} role="presentation">
+    <div class="modal-card" style="width:min(400px,100%)" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1">
+      <div class="modal-head">
+        <div class="modal-title"><h3>Revoke API Key?</h3></div>
+        <button class="icon-btn" onclick={() => (dialog = null)} aria-label="Close">✕</button>
+      </div>
+      <div class="muted" style="font-size:13px">
+        Any AI client using <strong style="color:#fff">{revokeTarget.label}</strong> will immediately lose access. This cannot be undone.
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:6px">
+        <button class="btn" onclick={() => (dialog = null)}>Cancel</button>
+        <button class="btn-danger" onclick={confirmRevoke}>Revoke Key</button>
+      </div>
     </div>
   </div>
 {/if}
