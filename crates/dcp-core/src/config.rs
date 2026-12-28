@@ -99,7 +99,7 @@ pub struct TunnelConfig {
     pub cloudflared_path: Option<String>,
     /// Cloudflare Named Tunnel token (stored encrypted in secret store in production).
     pub cloudflare_tunnel_token_env: Option<String>,
-    /// Public permanent hostname (e.g. `https://pc.n1n4u.in`).
+    /// Public permanent hostname (e.g. `https://pc.example.com`).
     pub public_url: Option<String>,
     /// Optional explicit path to `ngrok` binary.
     pub ngrok_path: Option<String>,

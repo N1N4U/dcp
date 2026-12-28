@@ -727,7 +727,7 @@
 
             <form class="row" onsubmit={saveTunnel}>
               {#if selectedMode === "cloudflare-named"}
-                <input class="grow" placeholder="Permanent URL (e.g. https://pc.n1n4u.in)" bind:value={publicUrl} />
+                <input class="grow" placeholder="Permanent URL (e.g. https://pc.example.com)" bind:value={publicUrl} />
                 <input
                   class="grow"
                   type="password"
