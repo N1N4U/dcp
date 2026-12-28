@@ -76,10 +76,6 @@ pub fn build_mcp_router(state: Arc<AppState>, expose_ui: bool) -> Router {
             "/.well-known/oauth-authorization-server",
             get(oauth_as_metadata),
         )
-        .route(
-            "/.well-known/openid-configuration",
-            get(oauth_as_metadata),
-        )
         .route("/oauth/register", post(oauth_register))
         .route(
             "/oauth/authorize",
