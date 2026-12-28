@@ -567,7 +567,24 @@ async fn api_update_download(State(state): State<Arc<AppState>>) -> Response {
             #[cfg(windows)]
             let launched = {
                 use std::os::windows::process::CommandExt;
-                if dest.extension().and_then(|s| s.to_str()) == Some("exe") {
+                let ext = dest.extension().and_then(|s| s.to_str()).unwrap_or("");
+                if ext == "zip" {
+                    let app_dir = std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.parent().map(|d| d.display().to_string()))
+                        .unwrap_or_else(|| ".".to_string());
+                    let script = format!(
+                        "Start-Sleep -Milliseconds 800; taskkill /F /IM dcp-web.exe /IM dcp.exe /IM cloudflared.exe /IM ngrok.exe 2>$null; Start-Sleep -Milliseconds 400; Expand-Archive -Path '{}' -DestinationPath '{}' -Force; Start-Process (Join-Path '{}' 'dcp-web.exe')",
+                        dest.display(),
+                        app_dir,
+                        app_dir
+                    );
+                    std::process::Command::new("powershell")
+                        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+                        .creation_flags(0x0000_0008 | 0x0800_0000) // DETACHED_PROCESS | CREATE_NO_WINDOW
+                        .spawn()
+                        .is_ok()
+                } else if ext == "exe" {
                     std::process::Command::new(&dest)
                         .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
                         .creation_flags(0x0000_0008) // DETACHED_PROCESS

@@ -36,11 +36,13 @@ pub struct UpdateCheckResult {
 
 pub fn current_platform_key() -> &'static str {
     if cfg!(windows) {
-        "windows-x86_64-setup"
-    } else if cfg!(target_os = "linux") && cfg!(target_env = "musl") {
-        "linux-x86_64-musl"
+        "windows-x86_64-portable"
+    } else if cfg!(target_os = "macos") {
+        "macos-universal"
+    } else if cfg!(target_arch = "aarch64") {
+        "linux-aarch64"
     } else {
-        "linux-x86_64-gnu"
+        "linux-x86_64"
     }
 }
 
