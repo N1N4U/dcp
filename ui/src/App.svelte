@@ -1,5 +1,6 @@
 <script>
   import { onMount } from "svelte";
+  import Select from "./Select.svelte";
 
   const ADMIN_TOKEN =
     document.querySelector('meta[name="dcp-admin-token"]')?.getAttribute("content") ?? "";
@@ -81,9 +82,10 @@
   let ngrokDomain = $state("");
   let ngrokToken = $state("");
 
-  let keyLabel = $state("gemini");
+  let keyLabel = $state("");
   let keyScope = $state("*");
   let keyTtl = $state("never");
+  let keyErr = $state("");
 
   let activeFlow = $derived(FLOWS.find((f) => f.id === selectedMode) ?? FLOWS[0]);
   let depForActive = $derived(activeFlow.dep ? deps.find((d) => d.name === activeFlow.dep) : null);
@@ -138,6 +140,9 @@
       status = s;
       tunnelInfo = t;
       keys = k;
+      if (Array.isArray(k) && k.length && !selectedKeyId) {
+        selectedKeyId = k[k.length - 1].id;
+      }
       oauthClients = Array.isArray(o) ? o : [];
       audit = a;
       if (!portsInitialized && s?.admin_port) {
@@ -276,13 +281,24 @@
 
   async function createKey(e) {
     e.preventDefault();
+    const label = keyLabel.trim();
+    if (!label) {
+      keyErr = "Enter a key name.";
+      return;
+    }
+    if (keys.some((k) => (k.label ?? "").toLowerCase() === label.toLowerCase())) {
+      keyErr = `A key named "${label}" already exists.`;
+      return;
+    }
+    keyErr = "";
     const res = await apiFetch("/api/keys", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ label: keyLabel.trim(), scope: keyScope.trim(), ttl: keyTtl }),
+      body: JSON.stringify({ label, scope: keyScope.trim(), ttl: keyTtl }),
     }).then((r) => r.json());
     if (res.key) {
       newKey = res.key;
+      keyLabel = "";
       const kid = res.meta?.id ?? res.id;
       if (kid) {
         keySecrets = { ...keySecrets, [kid]: res.key };
@@ -538,9 +554,6 @@
         <span class="crumb-cur">{activeTab === "endpoints" ? displayHost : activeTab}</span>
       </div>
       <div class="row">
-        {#if status?.version}
-          <span class="pill-tag mono">{status.version}</span>
-        {/if}
         {#if activeTab === "endpoints"}
           <button class="btn-primary" onclick={() => (dialog = "copy")}>Copy URL</button>
         {:else if activeTab === "keys"}
@@ -600,8 +613,10 @@
           <!-- 4-Cell Metric Strip (Uptime, RAM, CPU .00%, Connected Client) -->
           <section class="metric-strip">
             <div class="metric-cell">
-              <div class="metric-k">Uptime</div>
-              <div class="metric-v">{fmtUptime(status?.uptime_secs)}</div>
+              <div class="metric-k">Tunnel / App Uptime</div>
+              <div class="metric-v" style="color:{status?.tunnel.connected ? '#fff' : 'var(--err)'}">
+                {status?.tunnel.connected ? fmtUptime(status?.uptime_secs) : "Stopped"}
+              </div>
             </div>
             <div class="metric-cell">
               <div class="metric-k">RAM</div>
@@ -717,7 +732,6 @@
                   placeholder={tunnelInfo?.has_ngrok_token ? "Authtoken saved (paste to replace)" : "ngrok authtoken"}
                   bind:value={ngrokToken}
                 />
-                <button class="btn" type="button" onclick={pasteNgrokToken}>Paste</button>
               {/if}
               <button class="btn-primary" type="submit">Apply &amp; Restart</button>
               {#if notice}<span class="muted">{notice}</span>{/if}
@@ -858,6 +872,9 @@
           </section>
 
         {:else if activeTab === "settings"}
+          <div style="display:flex;justify-content:center;margin-bottom:4px">
+            <span class="pill-tag mono">DCP {status?.version ?? "0.1.0"}</span>
+          </div>
           <section class="card">
             <div class="card-label">Startup &amp; Power</div>
             <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
@@ -920,14 +937,15 @@
                 <div style="color:#fff;font-weight:500">Audit Log Retention</div>
                 <div class="muted" style="font-size:12px">Automatically prune older entries from audit.jsonl.</div>
               </div>
-              <select
+              <Select
                 value={String(status?.audit_retention_days ?? 0)}
-                onchange={(e) => updateConfig({ audit_retention_days: Number(e.currentTarget.value) })}
-              >
-                <option value="0">Keep forever</option>
-                <option value="7">Last 7 days</option>
-                <option value="30">Last 30 days</option>
-              </select>
+                options={[
+                  { value: "0", label: "Keep forever" },
+                  { value: "7", label: "Last 7 days" },
+                  { value: "30", label: "Last 30 days" },
+                ]}
+                onchange={(v) => updateConfig({ audit_retention_days: Number(v) })}
+              />
             </div>
             <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
               <div>
@@ -1016,11 +1034,11 @@
           <button class="btn" onclick={() => copy(`${baseUrl}?access_token=${activeKeySecret}`, "c-cl")}>{copied === "c-cl" ? "Copied" : "Copy"}</button>
         </div>
         {#if keys.length}
-          <select bind:value={selectedKeyId} style="width:100%">
-            {#each keys as k}
-              <option value={k.id}>{k.label} ({k.scope})</option>
-            {/each}
-          </select>
+          <Select
+            bind:value={selectedKeyId}
+            placeholder="Select API key"
+            options={keys.map((k) => ({ value: k.id, label: `${k.label} (${k.scope})` }))}
+          />
         {/if}
         <pre class="audit-pre" style="padding:7px 10px">{baseUrl}?access_token={activeKeySecret}</pre>
       </div>
@@ -1070,14 +1088,18 @@
         <button class="icon-btn" onclick={() => (dialog = null)} aria-label="Close">✕</button>
       </div>
       <form class="modal-block" onsubmit={createKey}>
-        <input placeholder="label" bind:value={keyLabel} />
+        <input placeholder="Key name (e.g. my-client)" bind:value={keyLabel} />
+        {#if keyErr}<div style="color:var(--err);font-size:12px">{keyErr}</div>{/if}
         <input placeholder="scope (*)" bind:value={keyScope} />
-        <select bind:value={keyTtl}>
-          <option value="never">never</option>
-          <option value="10m">10m</option>
-          <option value="24h">24h</option>
-          <option value="30d">30d</option>
-        </select>
+        <Select
+          bind:value={keyTtl}
+          options={[
+            { value: "never", label: "Never expires" },
+            { value: "10m", label: "10 minutes" },
+            { value: "24h", label: "24 hours" },
+            { value: "30d", label: "30 days" },
+          ]}
+        />
         <button class="btn-primary" type="submit">Generate dcp- Key</button>
       </form>
       {#if newKey}
