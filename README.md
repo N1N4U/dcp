@@ -52,11 +52,10 @@ curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/deploy/install.sh | 
 ```
 
 ### ▸ Connect your AI
-1. Open **DCP**, go to **Keys**, and generate a `dcp-` API key.
-2. Click **Copy URL** on the dashboard and pick your client:
-   - `◆` **Gemini Web** — paste your `/dcp` URL, leave Client ID/Secret empty, and approve with your `dcp-` key on the consent page.
-   - `◆` **Claude / ChatGPT** — use `https://your-domain/dcp?access_token=dcp-YOUR_KEY`.
-   - `◆` **Gemini CLI** — copy the ready-made JSON block into `~/.gemini/settings.json`.
+1. Open **DCP**, go to **API Keys**, and generate a `dcp-` API key.
+2. Click your endpoint pill (or **Copy URL**) on the dashboard:
+   - `◆` **Web AI (Gemini / Claude / ChatGPT)** — paste `https://your-domain/dcp`, pick **OAuth**, and approve with your `dcp-` key on the consent page.
+   - `◆` **CLI / IDE (Gemini CLI, Cursor, Windsurf, VS Code, Claude Code)** — copy the **Bearer JSON** block.
 
 ---
 
@@ -129,11 +128,12 @@ There are no accounts and no telemetry. Everything stays on your machine except 
 
 ## <img src="https://api.iconify.design/lucide/map.svg?color=%2358a6ff" width="18" align="absmiddle" /> Roadmap
 
-- [x] Windows desktop app + auto-updating setup wizard
-- [x] Linux / VPS daemon (`systemd` & `OpenRC`)
+- [x] Windows desktop app (`dcp` daemon + `dcp-web` UI) with auto-updating setup wizard
+- [x] Verified with **Gemini**, **Claude**, and **ChatGPT** over `local`, `ngrok`, `trycloudflare`, and `Cloudflared`
 - [x] 18 flat-schema tools with OS/CLI auto-detection
-- [ ] macOS build
-- [ ] Android / Termux support
+- [ ] Linux VPS & Desktop builds (`amd64` + `arm64`, static `musl` & AppImage)
+- [ ] macOS build (`arm64` + `amd64` DMG)
+- [ ] Android companion app (Flutter universal APK)
 - [ ] Code-signed installers
 
 ---
