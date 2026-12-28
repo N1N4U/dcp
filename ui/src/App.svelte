@@ -1023,7 +1023,7 @@
       <div class="modal-block">
         <div class="row" style="justify-content:space-between">
           <div>
-            <div style="color:#fff;font-weight:500">Gemini Web (OAuth)</div>
+            <div style="color:#fff;font-weight:500">Web AI (Gemini / Claude / ChatGPT)</div>
             <div class="muted" style="font-size:11px">Paste endpoint only — authorize with your dcp- key</div>
           </div>
           <button class="btn" onclick={() => copy(baseUrl, "c-gw")}>{copied === "c-gw" ? "Copied" : "Copy"}</button>
@@ -1034,26 +1034,8 @@
       <div class="modal-block">
         <div class="row" style="justify-content:space-between">
           <div>
-            <div style="color:#fff;font-weight:500">Claude / ChatGPT (URL + API key)</div>
-            <div class="muted" style="font-size:11px">{activeKeySecret !== "dcp-YOUR_KEY" ? "Auto-filled with your selected key" : "Select a key created in this session or paste your key"}</div>
-          </div>
-          <button class="btn" onclick={() => copy(`${baseUrl}?access_token=${activeKeySecret}`, "c-cl")}>{copied === "c-cl" ? "Copied" : "Copy"}</button>
-        </div>
-        {#if keys.length}
-          <Select
-            bind:value={selectedKeyId}
-            placeholder="Select API key"
-            options={keys.map((k) => ({ value: k.id, label: `${k.label} (${k.scope})` }))}
-          />
-        {/if}
-        <pre class="audit-pre" style="padding:7px 10px">{baseUrl}?access_token={activeKeySecret}</pre>
-      </div>
-
-      <div class="modal-block">
-        <div class="row" style="justify-content:space-between">
-          <div>
-            <div style="color:#fff;font-weight:500">Gemini CLI / Bearer JSON</div>
-            <div class="muted" style="font-size:11px">For ~/.gemini/settings.json or header-capable clients</div>
+            <div style="color:#fff;font-weight:500">CLI / IDE (Bearer JSON)</div>
+            <div class="muted" style="font-size:11px">For Gemini CLI, Cursor, Windsurf, VS Code, Claude Code</div>
           </div>
           <button
             class="btn"
