@@ -48,7 +48,17 @@ Download the latest installer (`dcp-windows-amd64-setup.exe`) from [Releases](ht
 
 ### ▸ Linux / VPS (Debian, Ubuntu, Alpine)
 ```sh
-curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/deploy/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/devices/vps/install.sh | sh
+```
+
+### ▸ Linux Desktop (AppImage + Daemon)
+```sh
+curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/devices/linux/install.sh | sh
+```
+
+### ▸ macOS (Apple Silicon & Intel)
+```sh
+curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/devices/macos/install.sh | sh
 ```
 
 ### ▸ Connect your AI
@@ -80,7 +90,7 @@ Switch modes, stop/start, or restart tunnels anytime from the dashboard on port 
 
 ```sh
 # 1. Install
-curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/deploy/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/devices/vps/install.sh | sh
 
 # 2. Initialize
 dcp init --admin-port 5555 --mcp-port 55555 --tunnel local

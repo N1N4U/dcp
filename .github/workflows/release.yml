@@ -107,7 +107,10 @@ jobs:
       - name: Package tarball
         run: |
           mkdir -p dist
-          tar -czf "dist/dcp-linux-musl-${{ matrix.arch }}.tar.gz" -C "target/${{ matrix.target }}/release" dcp
+          cp "target/${{ matrix.target }}/release/dcp" dist/dcp
+          cp cli/dcp.sh dist/dcp.sh
+          tar -czf "dist/dcp-linux-musl-${{ matrix.arch }}.tar.gz" -C dist dcp dcp.sh
+          rm -f dist/dcp dist/dcp.sh
       - uses: actions/upload-artifact@v4
         with:
           name: dcp-linux-musl-${{ matrix.arch }}
@@ -141,7 +144,10 @@ jobs:
       - name: Package tarball
         run: |
           mkdir -p dist
-          tar -czf "dist/dcp-macos-${{ matrix.arch }}.tar.gz" -C "target/${{ matrix.target }}/release" dcp
+          cp "target/${{ matrix.target }}/release/dcp" dist/dcp
+          cp cli/dcp.sh dist/dcp.sh
+          tar -czf "dist/dcp-macos-${{ matrix.arch }}.tar.gz" -C dist dcp dcp.sh
+          rm -f dist/dcp dist/dcp.sh
       - uses: actions/upload-artifact@v4
         with:
           name: dcp-macos-${{ matrix.arch }}
