@@ -279,10 +279,13 @@ async fn handle_mcp_rpc(
     let response_body = match method {
         "initialize" => {
             let sid = Uuid::new_v4().to_string();
-            let client_name = params
+            let raw_name = params
                 .pointer("/clientInfo/name")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+                .and_then(|v| v.as_str());
+            let ua = headers
+                .get(axum::http::header::USER_AGENT)
+                .and_then(|v| v.to_str().ok());
+            let client_name = Some(resolve_client_label(raw_name, &actor, ua, &state).await);
             state.sessions.write().await.insert(
                 sid.clone(),
                 SessionInfo {
@@ -750,6 +753,60 @@ fn request_origin(headers: &HeaderMap) -> String {
         .map(str::trim)
         .unwrap_or("127.0.0.1:55555");
     format!("{proto}://{host}")
+}
+
+fn label_from_hint(s: &str) -> Option<&'static str> {
+    let lower = s.to_lowercase();
+    if lower.contains("googleusercontent.com") || lower.contains("gemini") || lower.contains("google") {
+        Some("Gemini")
+    } else if lower.contains("chatgpt.com") || lower.contains("openai") {
+        Some("ChatGPT")
+    } else if lower.contains("claude.ai") || lower.contains("anthropic") || lower.contains("claude") {
+        Some("Claude")
+    } else if lower.contains("cursor") {
+        Some("Cursor")
+    } else if lower.contains("windsurf") {
+        Some("Windsurf")
+    } else {
+        None
+    }
+}
+
+async fn resolve_client_label(
+    raw_name: Option<&str>,
+    actor: &str,
+    user_agent: Option<&str>,
+    state: &Arc<AppState>,
+) -> String {
+    if let Some(cid) = actor.strip_prefix("oauth:") {
+        let clients = state.auth.list_oauth_clients().await;
+        if let Some(c) = clients.iter().find(|c| c.client_id == cid) {
+            for uri in &c.redirect_uris {
+                if let Some(lbl) = label_from_hint(uri) {
+                    return lbl.to_string();
+                }
+            }
+            if let Some(name) = c.client_name.as_deref() {
+                if let Some(lbl) = label_from_hint(name) {
+                    return lbl.to_string();
+                }
+            }
+        }
+    }
+    if let Some(n) = raw_name {
+        if let Some(lbl) = label_from_hint(n) {
+            return lbl.to_string();
+        }
+    }
+    if let Some(ua) = user_agent {
+        if let Some(lbl) = label_from_hint(ua) {
+            return lbl.to_string();
+        }
+    }
+    match raw_name.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("mcp")) {
+        Some(n) => n.to_string(),
+        None => "MCP Client".to_string(),
+    }
 }
 
 fn unauthorized(headers: &HeaderMap, route_label: &str) -> Response {
