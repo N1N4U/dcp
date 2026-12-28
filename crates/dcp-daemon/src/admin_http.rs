@@ -52,6 +52,7 @@ pub fn build_admin_router(state: Arc<AppState>) -> Router {
         .route("/audit/clear", post(api_audit_clear))
         .route("/backup/export", get(api_backup_export))
         .route("/backup/restore", post(api_backup_restore))
+        .route("/app/uninstall", post(api_app_uninstall))
         .route("/events", get(api_events))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -622,6 +623,36 @@ async fn api_stop_tunnel(State(state): State<Arc<AppState>>) -> impl IntoRespons
 async fn api_restart_tunnel(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     state.restart_tunnel().await;
     Json(json!({ "ok": true }))
+}
+
+async fn api_app_uninstall() -> Response {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let unins = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("unins000.exe")));
+        if let Some(path) = unins.filter(|p| p.exists()) {
+            let launched = std::process::Command::new(&path)
+                .creation_flags(0x0000_0008) // DETACHED_PROCESS
+                .spawn()
+                .is_ok();
+            return Json(json!({ "ok": launched, "launched": launched })).into_response();
+        }
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "unins000.exe not found (portable install?)" })),
+        )
+            .into_response();
+    }
+    #[cfg(not(windows))]
+    {
+        (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(json!({ "ok": false, "error": "Use your OS package/install script to uninstall." })),
+        )
+            .into_response()
+    }
 }
 
 async fn api_audit(State(state): State<Arc<AppState>>) -> impl IntoResponse {

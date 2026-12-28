@@ -21,7 +21,7 @@
 
   let activeTab = $state("endpoints");
   let sidebarOpen = $state(true);
-  let dialog = $state(null); // null | "copy" | "key" | "revoke"
+  let dialog = $state(null); // null | "copy" | "key" | "revoke" | "uninstall"
   let revokeTarget = $state(null);
   let selectedKeyId = $state("");
   let keySecrets = $state({}); // id -> plaintext key created in this session
@@ -366,6 +366,17 @@
       showToast("Invalid backup file");
     }
     e.target.value = "";
+  }
+
+  async function runUninstall() {
+    dialog = null;
+    showToast("Launching uninstaller...");
+    try {
+      const res = await apiFetch("/api/app/uninstall", { method: "POST" }).then((r) => r.json());
+      if (!res.ok) showToast(res.error || "Uninstall unavailable");
+    } catch {
+      showToast("Failed to launch uninstaller");
+    }
   }
 
   async function savePorts() {
@@ -978,6 +989,17 @@
             </div>
             {#if notice}<div class="mono muted" style="margin-top:8px">{notice}</div>{/if}
           </section>
+
+          <section class="card">
+            <div class="card-label" style="color:var(--err)">Danger Zone</div>
+            <div class="row" style="justify-content:space-between;padding:8px 0">
+              <div>
+                <div style="color:#fff;font-weight:500">Uninstall DCP</div>
+                <div class="muted" style="font-size:12px">Stops DCP and opens the Windows uninstaller (choose whether to keep or delete data).</div>
+              </div>
+              <button class="btn-danger" onclick={() => (dialog = "uninstall")}>Uninstall</button>
+            </div>
+          </section>
         {/if}
       </div>
     </div>
@@ -1113,6 +1135,24 @@
       <div class="row" style="justify-content:flex-end;margin-top:6px">
         <button class="btn" onclick={() => (dialog = null)}>Cancel</button>
         <button class="btn-danger" onclick={confirmRevoke}>Revoke Key</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if dialog === "uninstall"}
+  <div class="modal-backdrop" onclick={() => (dialog = null)} role="presentation">
+    <div class="modal-card" style="width:min(420px,100%)" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1">
+      <div class="modal-head">
+        <div class="modal-title"><h3>Uninstall DCP?</h3></div>
+        <button class="icon-btn" onclick={() => (dialog = null)} aria-label="Close">✕</button>
+      </div>
+      <div class="muted" style="font-size:13px">
+        This will close DCP and launch the uninstaller. You can choose whether to keep your data, delete everything, or remove cloudflared / ngrok.
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:6px">
+        <button class="btn" onclick={() => (dialog = null)}>Cancel</button>
+        <button class="btn-danger" onclick={runUninstall}>Uninstall</button>
       </div>
     </div>
   </div>
