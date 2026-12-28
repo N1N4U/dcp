@@ -49,6 +49,7 @@ pub fn build_admin_router(state: Arc<AppState>) -> Router {
         .route("/update/check", get(api_update_check))
         .route("/update/download", post(api_update_download))
         .route("/audit", get(api_audit))
+        .route("/audit/clear", post(api_audit_clear))
         .route("/events", get(api_events))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -572,6 +573,39 @@ async fn api_restart_tunnel(State(state): State<Arc<AppState>>) -> impl IntoResp
 
 async fn api_audit(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(state.audit.recent(100).await)
+}
+
+#[derive(Deserialize)]
+struct AuditClearBody {
+    mode: String,
+}
+
+async fn api_audit_clear(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<AuditClearBody>,
+) -> Response {
+    let res = match body.mode.as_str() {
+        "7d" => state.audit.clear_last_days(7).await,
+        "all" => state.audit.clear_all().await,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": "mode must be '7d' or 'all'" })),
+            )
+                .into_response()
+        }
+    };
+    match res {
+        Ok(removed) => {
+            state.emit("audit_cleared");
+            Json(json!({ "ok": true, "removed": removed })).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_events(

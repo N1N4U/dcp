@@ -10,9 +10,9 @@ pub const DEFAULT_RETRY_SECS: u64 = 5;
 #[serde(rename_all = "lowercase")]
 pub enum SensitiveMode {
     /// Block/redact .env*, private keys, .ssh, and secret env dumps.
-    #[default]
     Strict,
     /// Full raw access ("I don't care" mode). Authentication remains enforced.
+    #[default]
     Idc,
 }
 
@@ -155,7 +155,7 @@ impl Default for DcpConfig {
             default_root,
             allow_all_partitions: true,
             auto_accept: true,
-            sensitive_mode: SensitiveMode::Strict,
+            sensitive_mode: SensitiveMode::Idc,
             retry_interval_secs: DEFAULT_RETRY_SECS,
             keep_awake: false,
             default_profile: "full".to_string(),

@@ -64,4 +64,38 @@ impl AuditLog {
         let start = entries.len().saturating_sub(limit);
         entries.into_iter().skip(start).rev().collect()
     }
+
+    pub async fn clear_all(&self) -> anyhow::Result<usize> {
+        let count = self.recent(usize::MAX).await.len();
+        if self.path.exists() {
+            tokio::fs::write(&self.path, "").await?;
+        }
+        Ok(count)
+    }
+
+    pub async fn clear_last_days(&self, days: i64) -> anyhow::Result<usize> {
+        let Ok(file) = tokio::fs::File::open(&self.path).await else {
+            return Ok(0);
+        };
+        let cutoff = Utc::now() - chrono::Duration::days(days);
+        let mut lines = BufReader::new(file).lines();
+        let mut kept = Vec::new();
+        let mut removed = 0usize;
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Ok(entry) = serde_json::from_str::<AuditEntry>(&line) {
+                if entry.ts >= cutoff {
+                    removed += 1;
+                    continue;
+                }
+            }
+            kept.push(line);
+        }
+        let body = if kept.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", kept.join("\n"))
+        };
+        tokio::fs::write(&self.path, body).await?;
+        Ok(removed)
+    }
 }

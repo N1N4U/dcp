@@ -12,18 +12,24 @@
 
   // Exact tunnel order: Local -> ngrok -> trycloudflare -> Cloudflared
   const FLOWS = [
-    { id: "local", short: "Local", label: "Local / LAN", badge: "offline", desc: "Direct localhost or LAN access.", dep: null },
-    { id: "ngrok", short: "ngrok", label: "ngrok", badge: "static optional", desc: "Reserved static domain; token encrypted in vault.enc.", dep: "ngrok" },
-    { id: "cloudflare-quick", short: "trycf", label: "trycloudflare", badge: "temp HTTPS", desc: "Free temporary HTTPS URL; no account required.", dep: "cloudflared" },
-    { id: "cloudflare-named", short: "Cloudflared", label: "Cloudflared", badge: "permanent", desc: "Permanent custom domain; auto-retry every 5s.", dep: "cloudflared" },
+    { id: "local", short: "Local", label: "Local / LAN", badge: "Offline", desc: "Direct localhost or LAN access.", dep: null },
+    { id: "ngrok", short: "ngrok", label: "ngrok", badge: "Static optional", desc: "Reserved static domain; token encrypted in vault.enc.", dep: "ngrok" },
+    { id: "cloudflare-quick", short: "trycf", label: "trycloudflare", badge: "Temp HTTPS", desc: "Free temporary HTTPS URL; no account required.", dep: "cloudflared" },
+    { id: "cloudflare-named", short: "Cloudflared", label: "Cloudflared", badge: "Permanent", desc: "Permanent custom domain; auto-retry every 5s.", dep: "cloudflared" },
   ];
 
   let activeTab = $state("endpoints");
-  let selectedEp = $state("global");
-  let dialog = $state(null); // null | "copy" | "route" | "key"
+  let sidebarOpen = $state(true);
+  let dialog = $state(null); // null | "copy" | "key"
   let flowing = $state(false);
   let flowTimer = null;
   let tunnelBusy = $state(false);
+
+  // Update progress overlay
+  let updating = $state(false);
+  let updatePct = $state(0);
+  let updateStage = $state("");
+  let updateErr = $state("");
 
   function triggerFlow() {
     flowing = false;
@@ -36,7 +42,6 @@
 
   let status = $state(null);
   let tunnelInfo = $state(null);
-  let routes = $state({});
   let keys = $state([]);
   let audit = $state([]);
   let deps = $state([]);
@@ -47,6 +52,7 @@
   let updateBusy = $state(false);
   let installMsg = $state("");
   let expandedAudit = $state({});
+  let logMsg = $state("");
 
   function toggleAudit(key) {
     expandedAudit = { ...expandedAudit, [key]: !expandedAudit[key] };
@@ -58,10 +64,6 @@
   let ngrokDomain = $state("");
   let ngrokToken = $state("");
 
-  let slug = $state("");
-  let routePath = $state("");
-  let readOnly = $state(false);
-
   let keyLabel = $state("gemini");
   let keyScope = $state("*");
   let keyTtl = $state("never");
@@ -71,18 +73,16 @@
   let baseUrl = $derived(
     status?.tunnel.public_url ?? `http://127.0.0.1:${status?.mcp_port ?? 55555}/dcp`
   );
-  let displayHost = $derived(
-    baseUrl.replace(/^https?:\/\//, "")
-  );
-  let activeEpLabel = $derived(
-    selectedEp === "global" ? displayHost : `/dcp/d/${selectedEp}`
-  );
-  let activeFullUrl = $derived(
-    selectedEp === "global" ? baseUrl : `${baseUrl}/d/${selectedEp}`
-  );
+  let displayHost = $derived(baseUrl.replace(/^https?:\/\//, ""));
   let tunnelShortLabel = $derived(
     FLOWS.find((f) => f.id === status?.tunnel.mode)?.label ?? (status?.tunnel.mode ?? "local")
   );
+  let connectedClient = $derived.by(() => {
+    const sessions = status?.sessions ?? [];
+    if (!sessions.length) return "None";
+    const latest = sessions[sessions.length - 1];
+    return latest?.client_name || latest?.actor || "Connected";
+  });
 
   function fmtUptime(secs) {
     if (!secs && secs !== 0) return "—";
@@ -101,16 +101,14 @@
 
   async function refresh() {
     try {
-      const [s, t, r, k, a] = await Promise.all([
+      const [s, t, k, a] = await Promise.all([
         apiFetch("/api/status").then((res) => res.json()),
         apiFetch("/api/tunnel").then((res) => res.json()),
-        apiFetch("/api/routes").then((res) => res.json()),
         apiFetch("/api/keys").then((res) => res.json()),
         apiFetch("/api/audit").then((res) => res.json()),
       ]);
       status = s;
       tunnelInfo = t;
-      routes = r;
       keys = k;
       audit = a;
       if (!notice) {
@@ -148,13 +146,52 @@
   }
 
   async function downloadUpdate() {
-    updateBusy = true;
+    updating = true;
+    updateErr = "";
+    updatePct = 15;
+    updateStage = "Checking release manifest...";
+    const tick = setInterval(() => {
+      if (updatePct < 82) {
+        updatePct += 7;
+        if (updatePct > 35 && updatePct <= 68) updateStage = "Downloading update package...";
+        else if (updatePct > 68) updateStage = "Verifying SHA-256 checksum...";
+      }
+    }, 350);
+
     try {
       const res = await apiFetch("/api/update/download", { method: "POST" }).then((r) => r.json());
-      notice = res.ok ? `Downloaded & verified: ${res.path}` : `Update error: ${res.error}`;
-    } finally {
-      updateBusy = false;
+      clearInterval(tick);
+      if (res.ok) {
+        updatePct = 100;
+        updateStage = res.launched
+          ? "Launching installer — DCP will reopen shortly..."
+          : `Downloaded & verified (${res.path}).`;
+        notice = res.ok ? `Update ready: ${res.version}` : "";
+      } else {
+        updateErr = res.error || "Update failed.";
+        updateStage = "Update failed";
+      }
+    } catch (e) {
+      clearInterval(tick);
+      updateErr = e?.message || "Network error during update.";
+      updateStage = "Update failed";
     }
+  }
+
+  async function clearLogs(mode) {
+    logMsg = "Clearing...";
+    try {
+      const res = await apiFetch("/api/audit/clear", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      }).then((r) => r.json());
+      logMsg = res.ok ? `Cleared ${res.removed} log entr${res.removed === 1 ? "y" : "ies"}.` : res.error;
+      await refresh();
+    } catch {
+      logMsg = "Failed to clear logs.";
+    }
+    setTimeout(() => (logMsg = ""), 3500);
   }
 
   async function saveTunnel(e) {
@@ -179,16 +216,6 @@
     setTimeout(() => (notice = ""), 3000);
   }
 
-  async function switchModeQuick(mode) {
-    selectedMode = mode;
-    await apiFetch("/api/tunnel/configure", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode, restart: true }),
-    });
-    await refresh();
-  }
-
   async function stopTunnel() {
     tunnelBusy = true;
     try {
@@ -207,27 +234,6 @@
     } finally {
       tunnelBusy = false;
     }
-  }
-
-  async function addRoute(e) {
-    e.preventDefault();
-    if (!slug.trim() || !routePath.trim()) return;
-    await apiFetch("/api/routes", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ slug: slug.trim(), path: routePath.trim(), read_only: readOnly }),
-    });
-    slug = "";
-    routePath = "";
-    readOnly = false;
-    dialog = null;
-    await refresh();
-  }
-
-  async function removeRoute(target) {
-    await apiFetch(`/api/routes/${encodeURIComponent(target)}`, { method: "DELETE" });
-    if (selectedEp === target) selectedEp = "global";
-    await refresh();
   }
 
   async function createKey(e) {
@@ -291,89 +297,109 @@
   });
 </script>
 
-<div class="workbench">
-  <!-- Far-left Icon Rail -->
-  <aside class="rail">
-    <div class="rail-stack">
-      <button class="rail-logo" title="Endpoints" onclick={() => (activeTab = "endpoints")}>
-        <img src="/logo.png" alt="DCP" />
+<div class="workbench-single {sidebarOpen ? '' : 'collapsed'}">
+  <!-- Single Merged Collapsible Sidebar -->
+  <aside class="sidebar">
+    <div class="sb-head">
+      <button class="sb-brand" title="Endpoints" onclick={() => (activeTab = "endpoints")}>
+        <img src="/logo.png" alt="DCP" class="sb-logo" />
+        {#if sidebarOpen}
+          <div class="sb-brand-text">
+            <div class="brand-title">DCP</div>
+            <div class="brand-sub">Device Control Protocol</div>
+          </div>
+        {/if}
       </button>
-
-      <button class="rail-btn {activeTab === 'tunnels' ? 'active' : ''}" title="Tunnels" onclick={() => (activeTab = "tunnels")}>
-        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="19" r="2.5" /><circle cx="19" cy="19" r="2.5" /><path d="M12 7.5V12m0 0L6.5 17M12 12l5.5 5" /></svg>
-      </button>
-      <button class="rail-btn {activeTab === 'keys' ? 'active' : ''}" title="API Keys" onclick={() => (activeTab = "keys")}>
-        <svg class="ic" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4" /><path d="M10.8 12.2L20 3M17 6l3 3" /></svg>
-      </button>
-      <button class="rail-btn {activeTab === 'audit' ? 'active' : ''}" title="Audit Log" onclick={() => (activeTab = "audit")}>
-        <svg class="ic" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></svg>
+      <button
+        class="sb-toggle"
+        title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+        onclick={() => (sidebarOpen = !sidebarOpen)}
+      >
+        <svg class="ic" viewBox="0 0 24 24">
+          {#if sidebarOpen}
+            <polyline points="15 18 9 12 15 6" />
+          {:else}
+            <polyline points="9 18 15 12 9 6" />
+          {/if}
+        </svg>
       </button>
     </div>
 
-    <div class="rail-stack">
-      <button class="rail-btn {activeTab === 'settings' ? 'active' : ''}" title="Settings" onclick={() => (activeTab = "settings")}>
-        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z" /></svg>
-      </button>
-    </div>
-  </aside>
-
-  <!-- Left Endpoints & Policy Sidebar (Concept A) -->
-  <aside class="pane">
-    <div class="pane-head">
-      <div>
-        <div class="brand-title">DCP</div>
-        <div class="brand-sub">Device Control Protocol</div>
-      </div>
-    </div>
-
-    <div class="pane-body">
-      <div>
-        <div class="pane-label">Endpoints</div>
-        <div class="ep-list">
+    {#if sidebarOpen}
+      <div class="sb-endpoint">
+        <div class="pane-label">Endpoint</div>
+        <button
+          class="ep-item {activeTab === 'endpoints' ? 'active' : ''}"
+          onclick={() => (activeTab = "endpoints")}
+        >
+          <span class="ep-dot {status?.tunnel.connected ? 'live' : ''}"></span>
+          <span class="ep-text">{displayHost}</span>
+        </button>
+        <div class="sb-tunnel-actions">
           <button
-            class="ep-item {selectedEp === 'global' ? 'active' : ''}"
-            onclick={() => { selectedEp = "global"; activeTab = "endpoints"; }}
+            class="btn sb-act-btn"
+            disabled={tunnelBusy}
+            onclick={() => (status?.tunnel.connected ? stopTunnel() : restartTunnel())}
           >
-            <span class="ep-dot {status?.tunnel.connected ? 'live' : ''}"></span>
-            <span class="ep-text">{displayHost}</span>
+            {status?.tunnel.connected ? "Stop" : "Start"}
           </button>
-
-          {#each Object.keys(routes) as name}
-            <button
-              class="ep-item {selectedEp === name ? 'active' : ''}"
-              onclick={() => { selectedEp = name; activeTab = "endpoints"; }}
-            >
-              <span class="ep-dot"></span>
-              <span class="ep-text">/dcp/d/{name}</span>
-            </button>
-          {/each}
+          <button class="btn sb-act-btn" disabled={tunnelBusy} onclick={restartTunnel}>
+            Restart
+          </button>
         </div>
       </div>
+    {/if}
 
-      <div class="mode-switch">
-        <button class={status?.sensitive_mode === "strict" ? "active" : ""} onclick={() => updateConfig({ sensitive_mode: "strict" })}>strict</button>
-        <button class={status?.sensitive_mode === "idc" ? "active" : ""} onclick={() => updateConfig({ sensitive_mode: "idc" })}>idc</button>
-      </div>
-    </div>
+    <nav class="sb-nav">
+      <button class="sb-nav-btn {activeTab === 'endpoints' ? 'active' : ''}" title="Endpoints" onclick={() => (activeTab = "endpoints")}>
+        <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1" /><rect x="3" y="14" width="18" height="6" rx="1" /><circle cx="7" cy="7" r="1" /><circle cx="7" cy="17" r="1" /></svg>
+        {#if sidebarOpen}<span>Overview</span>{/if}
+      </button>
+      <button class="sb-nav-btn {activeTab === 'tunnels' ? 'active' : ''}" title="Tunnels" onclick={() => (activeTab = "tunnels")}>
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="19" r="2.5" /><circle cx="19" cy="19" r="2.5" /><path d="M12 7.5V12m0 0L6.5 17M12 12l5.5 5" /></svg>
+        {#if sidebarOpen}<span>Tunnels</span>{/if}
+      </button>
+      <button class="sb-nav-btn {activeTab === 'keys' ? 'active' : ''}" title="API Keys" onclick={() => (activeTab = "keys")}>
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4" /><path d="M10.8 12.2L20 3M17 6l3 3" /></svg>
+        {#if sidebarOpen}<span>API Keys</span>{/if}
+      </button>
+      <button class="sb-nav-btn {activeTab === 'audit' ? 'active' : ''}" title="Audit Log" onclick={() => (activeTab = "audit")}>
+        <svg class="ic" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></svg>
+        {#if sidebarOpen}<span>Audit Log</span>{/if}
+      </button>
+    </nav>
 
-    <!-- Bottom-left update button + rectangular status card -->
-    <div class="pane-foot">
-      {#if updateInfo?.update_available && updateInfo?.asset}
-        <button class="btn-primary update-pill" disabled={updateBusy} onclick={downloadUpdate}>
-          {updateBusy ? "Updating..." : "Install Update"}
+    <div class="sb-foot">
+      <button
+        class="sb-nav-btn update-nav {updateInfo?.update_available ? 'has-update' : ''}"
+        title="Check / Install Update"
+        onclick={() => (updateInfo?.update_available && updateInfo?.asset ? downloadUpdate() : (activeTab = "settings"))}
+      >
+        <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
+        {#if sidebarOpen}
+          <span>{updateInfo?.update_available ? "Install Update" : "Updates"}</span>
+        {/if}
+        {#if updateInfo?.update_available}<span class="upd-dot"></span>{/if}
+      </button>
+
+      <button class="sb-nav-btn {activeTab === 'settings' ? 'active' : ''}" title="Settings" onclick={() => (activeTab = "settings")}>
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z" /></svg>
+        {#if sidebarOpen}<span>Settings</span>{/if}
+      </button>
+
+      {#if sidebarOpen}
+        <button
+          class="status-rect {status?.tunnel.connected ? '' : 'warn'}"
+          title="Go to Overview"
+          onclick={() => (activeTab = "endpoints")}
+        >
+          <span class="s-dot"></span>
+          <span>
+            {status ? (status.tunnel.connected ? "Connected" : "Reconnecting") : "Offline"}
+            · {tunnelShortLabel}
+          </span>
         </button>
       {/if}
-      <button
-        class="status-rect {status?.tunnel.connected ? '' : 'warn'}"
-        title="Go to Endpoints"
-        onclick={() => (activeTab = "endpoints")}
-      >
-        <span class="s-dot"></span>
-        <span>
-          {status ? (status.tunnel.connected ? "Connected" : "Reconnecting") : "Offline"}
-          · {tunnelShortLabel}
-        </span>
-      </button>
     </div>
   </aside>
 
@@ -383,31 +409,14 @@
       <div class="crumb">
         <span class="crumb-dim">{activeTab}</span>
         <span class="crumb-sep">/</span>
-        <span class="crumb-cur">{activeTab === "endpoints" ? activeEpLabel : activeTab}</span>
+        <span class="crumb-cur">{activeTab === "endpoints" ? displayHost : activeTab}</span>
       </div>
       <div class="row">
         {#if activeTab === "endpoints"}
-          <button
-            class="btn"
-            disabled={tunnelBusy}
-            onclick={() => (status?.tunnel.connected ? stopTunnel() : restartTunnel())}
-          >
-            {status?.tunnel.connected ? "Stop" : "Start"}
-          </button>
-          <button class="btn" disabled={tunnelBusy} onclick={restartTunnel}>Restart</button>
-          <button class="btn" onclick={() => (dialog = "copy")}>Copy URL</button>
-          <button class="btn-primary" onclick={() => (dialog = "route")}>+ Route</button>
+          <button class="btn-primary" onclick={() => (dialog = "copy")}>Copy URL</button>
         {:else if activeTab === "keys"}
           <button class="btn-primary" onclick={() => { newKey = ""; dialog = "key"; }}>+ New Key</button>
         {:else if activeTab === "tunnels"}
-          <button
-            class="btn"
-            disabled={tunnelBusy}
-            onclick={() => (status?.tunnel.connected ? stopTunnel() : restartTunnel())}
-          >
-            {status?.tunnel.connected ? "Stop" : "Start"}
-          </button>
-          <button class="btn" disabled={tunnelBusy} onclick={restartTunnel}>Restart</button>
           <button class="btn" onclick={checkDeps}>Check CLI</button>
         {:else if activeTab === "audit"}
           <button class="btn" onclick={refresh}>Refresh</button>
@@ -418,7 +427,7 @@
     <div class="stage-scroll">
       <div class="stage-inner">
         {#if activeTab === "endpoints"}
-          <!-- Architecture Pipeline (Concept A + live left-to-right glow) -->
+          <!-- Architecture Pipeline -->
           <section class="card">
             <div class="row" style="justify-content:space-between;margin-bottom:14px">
               <div class="card-label" style="margin:0">Architecture Pipeline</div>
@@ -429,7 +438,7 @@
                 <svg class="ic" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" /><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" /></svg>
                 <div>
                   <div class="pipe-node-title">AI Client</div>
-                  <div class="pipe-node-sub">Gemini / Claude / CLI</div>
+                  <div class="pipe-node-sub">{connectedClient !== "None" ? connectedClient : "Gemini / Claude / CLI"}</div>
                 </div>
               </div>
               <div class="pipe-link link-1"><span class="pulse-beam"></span></div>
@@ -459,7 +468,7 @@
             </div>
           </section>
 
-          <!-- 4-Cell Metric Strip (Uptime, RAM, CPU .00%, Keys) -->
+          <!-- 4-Cell Metric Strip (Uptime, RAM, CPU .00%, Connected Client) -->
           <section class="metric-strip">
             <div class="metric-cell">
               <div class="metric-k">Uptime</div>
@@ -474,27 +483,12 @@
               <div class="metric-v">{status ? `${Number(status.cpu_pct ?? 0).toFixed(2)}%` : "—"}</div>
             </div>
             <div class="metric-cell">
-              <div class="metric-k">Keys</div>
-              <div class="metric-v">{keys.length} loaded</div>
+              <div class="metric-k">Client</div>
+              <div class="metric-v" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{connectedClient}</div>
             </div>
           </section>
 
-          {#if selectedEp !== "global" && routes[selectedEp]}
-            <section class="card">
-              <div class="row" style="justify-content:space-between">
-                <div>
-                  <div class="card-label" style="margin-bottom:4px">Jailed Folder</div>
-                  <div class="mono" style="color:#fff">{routes[selectedEp].path}</div>
-                </div>
-                <div class="row">
-                  <span class="pill-tag">{routes[selectedEp].read_only ? "ro" : "rw"}</span>
-                  <button class="btn-danger" onclick={() => removeRoute(selectedEp)}>Remove</button>
-                </div>
-              </div>
-            </section>
-          {/if}
-
-          <!-- Recent MCP Tool Calls (expandable dropdown inspector) -->
+          <!-- Recent MCP Tool Calls -->
           <section class="table-card">
             <div class="table-head">
               <h2>Recent MCP Tool Calls</h2>
@@ -516,7 +510,9 @@
                     </button>
                     {#if expandedAudit[key]}
                       <div class="audit-detail">
-                        <div class="muted" style="font-size:11px">Route: <span class="mono">{entry.route ?? "global"}</span></div>
+                        <div class="row" style="gap:14px;font-size:11px">
+                          <span class="muted">Caller / Key: <span class="mono" style="color:#fff">{entry.actor ?? "unknown"}</span></span>
+                        </div>
                         {#if entry.args}
                           <div>
                             <div class="audit-meta-label">Request / Arguments</div>
@@ -533,8 +529,6 @@
                             <div class="audit-meta-label">Output</div>
                             <pre class="audit-pre">{entry.output}</pre>
                           </div>
-                        {:else if !entry.args}
-                          <div class="muted" style="font-size:12px">No detailed payload captured (recorded on an older build).</div>
                         {/if}
                       </div>
                     {/if}
@@ -627,7 +621,7 @@
           <section class="table-card">
             <div class="table-head">
               <h2>Audit Log</h2>
-              <span class="muted" style="font-size:12px">Click any row to inspect request &amp; output</span>
+              <span class="muted" style="font-size:12px">Click any row to inspect caller, request &amp; output</span>
             </div>
             {#if !audit.length}
               <div class="muted" style="padding:18px">No tool calls recorded yet.</div>
@@ -645,7 +639,9 @@
                     </button>
                     {#if expandedAudit[key]}
                       <div class="audit-detail">
-                        <div class="muted" style="font-size:11px">Route: <span class="mono">{entry.route ?? "global"}</span></div>
+                        <div class="row" style="gap:14px;font-size:11px">
+                          <span class="muted">Caller / Key: <span class="mono" style="color:#fff">{entry.actor ?? "unknown"}</span></span>
+                        </div>
                         {#if entry.args}
                           <div>
                             <div class="audit-meta-label">Request / Arguments</div>
@@ -662,8 +658,6 @@
                             <div class="audit-meta-label">Output</div>
                             <pre class="audit-pre">{entry.output}</pre>
                           </div>
-                        {:else if !entry.args}
-                          <div class="muted" style="font-size:12px">No detailed payload captured (recorded on an older build).</div>
                         {/if}
                       </div>
                     {/if}
@@ -675,34 +669,7 @@
 
         {:else if activeTab === "settings"}
           <section class="card">
-            <div class="card-label">Policy &amp; Runtime</div>
-            <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
-              <div>
-                <div style="color:#fff;font-weight:500">Sensitive Mode</div>
-                <div class="muted" style="font-size:12px">strict redacts/blocks secrets; idc gives full raw access.</div>
-              </div>
-              <div class="mode-switch" style="width:140px">
-                <button class={status?.sensitive_mode === "strict" ? "active" : ""} onclick={() => updateConfig({ sensitive_mode: "strict" })}>strict</button>
-                <button class={status?.sensitive_mode === "idc" ? "active" : ""} onclick={() => updateConfig({ sensitive_mode: "idc" })}>idc</button>
-              </div>
-            </div>
-            <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
-              <div>
-                <div style="color:#fff;font-weight:500">Default Tool Profile</div>
-                <div class="muted" style="font-size:12px">Auto-hides unavailable OS/CLI tools. Shorthands: /dcp/coding, /ops, /db, /desktop, /full.</div>
-              </div>
-              <select
-                value={status?.default_profile ?? "full"}
-                onchange={(e) => updateConfig({ default_profile: e.currentTarget.value })}
-                style="min-width:160px"
-              >
-                <option value="full">full (14–18 tools)</option>
-                <option value="coding">coding (9 tools)</option>
-                <option value="ops">ops (no desktop)</option>
-                <option value="db">db (databases)</option>
-                <option value="desktop">desktop (GUI + CDP)</option>
-              </select>
-            </div>
+            <div class="card-label">Runtime &amp; Storage</div>
             <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
               <div>
                 <div style="color:#fff;font-weight:500">Expose UI on MCP Port</div>
@@ -714,10 +681,15 @@
             </div>
             <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
               <div>
-                <div style="color:#fff;font-weight:500">Auto-Accept (Turbo)</div>
-                <div class="muted" style="font-size:12px">Execute MCP tool calls without local approval popups.</div>
+                <div style="color:#fff;font-weight:500">Audit Logs</div>
+                <div class="muted" style="font-size:12px">
+                  {logMsg || "Persisted on disk in audit.jsonl. Free up space anytime."}
+                </div>
               </div>
-              <span class="pill-ok">{status?.auto_accept ? "on" : "off"}</span>
+              <div class="row">
+                <button class="btn" onclick={() => clearLogs("7d")}>Clear Last 7 Days</button>
+                <button class="btn-danger" onclick={() => clearLogs("all")}>Clear All</button>
+              </div>
             </div>
             <div class="row" style="justify-content:space-between;padding:10px 0">
               <div>
@@ -747,7 +719,28 @@
   </div>
 </div>
 
-<!-- Concept C — Compact Dialogs -->
+<!-- Blurred Update Progress Modal -->
+{#if updating}
+  <div class="modal-backdrop update-blur" role="presentation">
+    <div class="modal-card" style="width:min(420px,100%);text-align:center" role="dialog" tabindex="-1">
+      <div style="display:flex;flex-direction:column;align-items:center;gap:14px;padding:8px 0">
+        <img src="/logo.png" alt="DCP" style="width:36px;height:36px" />
+        <div>
+          <h3 style="margin:0;color:#fff">Updating DCP</h3>
+          <div class="muted" style="font-size:13px;margin-top:4px">{updateStage}</div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill {updateErr ? 'err' : ''}" style="width:{updatePct}%"></div>
+        </div>
+        <div class="mono muted" style="font-size:12px">{updateErr ? updateErr : `${updatePct}%`}</div>
+        {#if updateErr || updatePct === 100}
+          <button class="btn" onclick={() => (updating = false)}>Close</button>
+        {/if}
+      </div>
+    </div>
+  </div>
+{/if}
+
 {#if dialog === "copy"}
   <div class="modal-backdrop" onclick={() => (dialog = null)} role="presentation">
     <div class="modal-card" style="width:min(520px,100%)" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1">
@@ -756,7 +749,7 @@
           <img src="/logo.png" alt="DCP" style="width:22px;height:22px" />
           <div>
             <h3>Connect AI Client</h3>
-            <div class="modal-sub mono">{activeEpLabel}</div>
+            <div class="modal-sub mono">{displayHost}</div>
           </div>
         </div>
         <button class="icon-btn" onclick={() => (dialog = null)} aria-label="Close">✕</button>
@@ -768,9 +761,9 @@
             <div style="color:#fff;font-weight:500">Gemini Web (OAuth)</div>
             <div class="muted" style="font-size:11px">Paste endpoint only — authorize with your dcp- key</div>
           </div>
-          <button class="btn" onclick={() => copy(activeFullUrl, "c-gw")}>{copied === "c-gw" ? "Copied" : "Copy"}</button>
+          <button class="btn" onclick={() => copy(baseUrl, "c-gw")}>{copied === "c-gw" ? "Copied" : "Copy"}</button>
         </div>
-        <pre class="audit-pre" style="padding:7px 10px">{activeFullUrl}</pre>
+        <pre class="audit-pre" style="padding:7px 10px">{baseUrl}</pre>
       </div>
 
       <div class="modal-block">
@@ -779,9 +772,9 @@
             <div style="color:#fff;font-weight:500">Claude / ChatGPT (URL + API key)</div>
             <div class="muted" style="font-size:11px">{newKey ? "Auto-filled with your newly created key" : "Replace dcp-YOUR_KEY with your saved key"}</div>
           </div>
-          <button class="btn" onclick={() => copy(`${activeFullUrl}?access_token=${newKey || "dcp-YOUR_KEY"}`, "c-cl")}>{copied === "c-cl" ? "Copied" : "Copy"}</button>
+          <button class="btn" onclick={() => copy(`${baseUrl}?access_token=${newKey || "dcp-YOUR_KEY"}`, "c-cl")}>{copied === "c-cl" ? "Copied" : "Copy"}</button>
         </div>
-        <pre class="audit-pre" style="padding:7px 10px">{activeFullUrl}?access_token={newKey || "dcp-YOUR_KEY"}</pre>
+        <pre class="audit-pre" style="padding:7px 10px">{baseUrl}?access_token={newKey || "dcp-YOUR_KEY"}</pre>
       </div>
 
       <div class="modal-block">
@@ -798,7 +791,7 @@
                   {
                     mcpServers: {
                       dcp: {
-                        httpUrl: activeFullUrl,
+                        httpUrl: baseUrl,
                         headers: { Authorization: `Bearer ${newKey || "dcp-YOUR_KEY"}` },
                       },
                     },
@@ -814,26 +807,9 @@
       </div>
 
       <div class="row" style="justify-content:space-between">
-        <button class="btn" onclick={() => { keyScope = selectedEp === "global" ? "*" : `d/${selectedEp}`; dialog = "key"; }}>+ Create Key for This Route</button>
+        <button class="btn" onclick={() => { keyScope = "*"; dialog = "key"; }}>+ Create API Key</button>
         <button class="btn-primary" onclick={() => (dialog = null)}>Done</button>
       </div>
-    </div>
-  </div>
-{/if}
-
-{#if dialog === "route"}
-  <div class="modal-backdrop" onclick={() => (dialog = null)} role="presentation">
-    <div class="modal-card" onclick={(e) => e.stopPropagation()} role="dialog" tabindex="-1">
-      <div class="modal-head">
-        <div class="modal-title"><h3>Add Repo Route</h3></div>
-        <button class="icon-btn" onclick={() => (dialog = null)} aria-label="Close">✕</button>
-      </div>
-      <form class="modal-block" onsubmit={addRoute}>
-        <input placeholder="slug (e.g. myapp)" bind:value={slug} />
-        <input placeholder="folder path (e.g. D:\Project\MyApp)" bind:value={routePath} />
-        <label class="check-label"><input type="checkbox" bind:checked={readOnly} /> read-only</label>
-        <button class="btn-primary" type="submit">Add /dcp/d/:slug</button>
-      </form>
     </div>
   </div>
 {/if}
@@ -847,7 +823,7 @@
       </div>
       <form class="modal-block" onsubmit={createKey}>
         <input placeholder="label" bind:value={keyLabel} />
-        <input placeholder="scope (* or d/slug)" bind:value={keyScope} />
+        <input placeholder="scope (*)" bind:value={keyScope} />
         <select bind:value={keyTtl}>
           <option value="never">never</option>
           <option value="10m">10m</option>
