@@ -30,37 +30,37 @@
 
 DCP runs quietly in the background and gives AI assistants like Gemini, Claude, and ChatGPT one secure link to read files, run commands, manage projects, and control your device from anywhere.
 
-## What it does
+## <img src="https://api.iconify.design/lucide/sparkles.svg?color=%2358a6ff" width="18" align="absmiddle" /> What it does
 
-- **One link for your AI** — connect `https://your-domain/dcp` once to Gemini Web, Gemini CLI, Claude, or ChatGPT.
-- **Tiny & quiet** — runs in the background; the dashboard only uses memory while it is open.
-- **Always stays online** — reconnects automatically after sleep or network drops.
-- **Built-in privacy & safety** — encrypted `dcp-` API keys on disk. `strict` mode hides sensitive files like `.env` and SSH keys; switch to `idc` only when you want full access.
-- **Fast on every turn** — exposes a small set of compact tools instead of 70+ declarations, and automatically hides tools your machine does not have.
-- **Auto-updates** — checks GitHub Releases automatically while keeping your settings intact.
+- <img src="https://api.iconify.design/lucide/link-2.svg?color=%2358a6ff" width="15" align="absmiddle" /> **One link for your AI** — connect `https://your-domain/dcp` once to Gemini Web, Gemini CLI, Claude, or ChatGPT.
+- <img src="https://api.iconify.design/lucide/feather.svg?color=%2358a6ff" width="15" align="absmiddle" /> **Tiny & quiet** — runs in the background; the dashboard only uses memory while it is open.
+- <img src="https://api.iconify.design/lucide/refresh-cw.svg?color=%2358a6ff" width="15" align="absmiddle" /> **Always stays online** — reconnects automatically after sleep or network drops.
+- <img src="https://api.iconify.design/lucide/shield-check.svg?color=%2358a6ff" width="15" align="absmiddle" /> **Built-in privacy & safety** — encrypted `dcp-` API keys on disk. `strict` mode hides sensitive files like `.env` and SSH keys; switch to `idc` only when you want full access.
+- <img src="https://api.iconify.design/lucide/zap.svg?color=%2358a6ff" width="15" align="absmiddle" /> **Fast on every turn** — exposes a small set of compact tools instead of 70+ declarations, and automatically hides tools your machine does not have.
+- <img src="https://api.iconify.design/lucide/arrow-up-circle.svg?color=%2358a6ff" width="15" align="absmiddle" /> **Auto-updates** — checks GitHub Releases automatically while keeping your settings intact.
 
 ---
 
-## Quick Start
+## <img src="https://api.iconify.design/lucide/download.svg?color=%2358a6ff" width="18" align="absmiddle" /> Quick Start
 
-### Windows
+### ▸ Windows
 Download the latest installer (`dcp-windows-amd64-setup.exe`) from [Releases](https://github.com/N1N4U/dcp/releases) and run the wizard. Pick your ports and connection mode during setup.
 
-### Linux / VPS (Debian, Ubuntu, Alpine)
+### ▸ Linux / VPS (Debian, Ubuntu, Alpine)
 ```sh
 curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/deploy/install.sh | sh
 ```
 
-### Connect your AI
+### ▸ Connect your AI
 1. Open **DCP**, go to **Keys**, and generate a `dcp-` API key.
 2. Click **Copy URL** on the dashboard and pick your client:
-   - **Gemini Web** — paste your `/dcp` URL, leave Client ID/Secret empty, and approve with your `dcp-` key on the consent page.
-   - **Claude / ChatGPT** — use `https://your-domain/dcp?access_token=dcp-YOUR_KEY`.
-   - **Gemini CLI** — copy the ready-made JSON block into `~/.gemini/settings.json`.
+   - `◆` **Gemini Web** — paste your `/dcp` URL, leave Client ID/Secret empty, and approve with your `dcp-` key on the consent page.
+   - `◆` **Claude / ChatGPT** — use `https://your-domain/dcp?access_token=dcp-YOUR_KEY`.
+   - `◆` **Gemini CLI** — copy the ready-made JSON block into `~/.gemini/settings.json`.
 
 ---
 
-## Connection Modes
+## <img src="https://api.iconify.design/lucide/network.svg?color=%2358a6ff" width="18" align="absmiddle" /> Connection Modes
 
 <p align="center">
   <img src="docs/images/tunnels.png" width="100%" alt="DCP Tunnel Modes" />
@@ -77,7 +77,7 @@ Switch modes, stop/start, or restart tunnels anytime from the dashboard on port 
 
 ---
 
-## VPS / Linux Setup
+## <img src="https://api.iconify.design/lucide/server.svg?color=%2358a6ff" width="18" align="absmiddle" /> VPS / Linux Setup
 
 ```sh
 # 1. Install
@@ -108,14 +108,14 @@ dcp update [--auto-install]
 ```
 
 **Run as a service:**
-- Debian / Ubuntu (`systemd`) — [deploy/dcp.service](deploy/dcp.service)
-- Alpine (`OpenRC`) — [deploy/dcp.openrc](deploy/dcp.openrc)
-- Windows (Inno Setup) — [deploy/dcp-setup.iss](deploy/dcp-setup.iss)
-- Windows (PowerShell helper) — [deploy/install-windows.ps1](deploy/install-windows.ps1)
+- `›` Debian / Ubuntu (`systemd`) — [deploy/dcp.service](deploy/dcp.service)
+- `›` Alpine (`OpenRC`) — [deploy/dcp.openrc](deploy/dcp.openrc)
+- `›` Windows (Inno Setup) — [deploy/dcp-setup.iss](deploy/dcp-setup.iss)
+- `›` Windows (PowerShell helper) — [deploy/install-windows.ps1](deploy/install-windows.ps1)
 
 ---
 
-## Privacy
+## <img src="https://api.iconify.design/lucide/lock.svg?color=%2358a6ff" width="18" align="absmiddle" /> Privacy
 
 There are no accounts and no telemetry. Everything stays on your machine except the tunnel you choose and update checks against GitHub Releases.
 
@@ -127,7 +127,7 @@ There are no accounts and no telemetry. Everything stays on your machine except 
 
 ---
 
-## Roadmap
+## <img src="https://api.iconify.design/lucide/map.svg?color=%2358a6ff" width="18" align="absmiddle" /> Roadmap
 
 - [x] Windows desktop app + auto-updating setup wizard
 - [x] Linux / VPS daemon (`systemd` & `OpenRC`)
@@ -138,7 +138,7 @@ There are no accounts and no telemetry. Everything stays on your machine except 
 
 ---
 
-## Technical Details
+## <img src="https://api.iconify.design/lucide/code-2.svg?color=%2358a6ff" width="18" align="absmiddle" /> Technical Details
 
 <details>
 <summary><strong>Tools & Profile URLs (18 compact tools, auto-detected per host)</strong></summary>
@@ -169,12 +169,12 @@ DCP compresses 73 legacy tool definitions into **18 flat-schema tools** (no `one
 | `browser` | `list_tabs`, `open_tab` (Chrome/Edge CDP) | Auto: GUI session |
 
 **Profile URLs** (also selectable under **Settings → Default Tool Profile**):
-- `/dcp` or `/dcp/full` — full Device Control Protocol (14–18 tools depending on host)
-- `/dcp/coding` — lean coding subset (9 tools)
-- `/dcp/ops` — server & Docker tools without desktop GUI
-- `/dcp/db` — databases only
-- `/dcp/desktop` — desktop GUI & browser CDP
-- `/dcp/d/{slug}` — hard-jailed single folder/repo
+- `›` `/dcp` or `/dcp/full` — full Device Control Protocol (14–18 tools depending on host)
+- `›` `/dcp/coding` — lean coding subset (9 tools)
+- `›` `/dcp/ops` — server & Docker tools without desktop GUI
+- `›` `/dcp/db` — databases only
+- `›` `/dcp/desktop` — desktop GUI & browser CDP
+- `›` `/dcp/d/{slug}` — hard-jailed single folder/repo
 
 See [docs/ENDPOINTS.md](docs/ENDPOINTS.md) for the complete HTTP, OAuth, and Admin API reference.
 
@@ -194,7 +194,7 @@ See [docs/ENDPOINTS.md](docs/ENDPOINTS.md) for the complete HTTP, OAuth, and Adm
 │   └── dcp-daemon/     axum HTTP servers (MCP + Admin UI), updater, dcp-core binary
 ├── desktop/            Tauri v2 launcher + system tray (dcp.exe)
 ├── ui/                 Svelte 5 dashboard embedded via rust-embed
-├── deploy/             systemd, OpenRC, Windows setup wizard
+├── deploy/             systemd, OpenRC, Windows setup wizard, Linux install.sh
 └── docs/ENDPOINTS.md   full HTTP, OAuth, Admin API, and tool reference
 ```
 
@@ -213,11 +213,11 @@ cargo build --release --manifest-path desktop/Cargo.toml
 
 ---
 
-## Contributing & Security
+## <img src="https://api.iconify.design/lucide/heart-handshake.svg?color=%2358a6ff" width="18" align="absmiddle" /> Contributing & Security
 
-- Found a bug or want to contribute? Read [CONTRIBUTING.md](CONTRIBUTING.md).
-- Found a security issue? Please report it privately — see [SECURITY.md](SECURITY.md).
+- `◆` Found a bug or want to contribute? Read [CONTRIBUTING.md](CONTRIBUTING.md).
+- `◆` Found a security issue? Please report it privately — see [SECURITY.md](SECURITY.md).
 
-## License
+## <img src="https://api.iconify.design/lucide/scale.svg?color=%2358a6ff" width="18" align="absmiddle" /> License
 
 GPL-3.0 — see [LICENSE](LICENSE).
