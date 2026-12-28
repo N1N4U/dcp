@@ -119,14 +119,6 @@ jobs:
   build-macos:
     needs: build-ui
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: amd64
-            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -135,23 +127,26 @@ jobs:
           path: ui/dist
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Build macOS daemon (${{ matrix.arch }})
+      - name: Build macOS universal daemon (arm64 + amd64)
         env:
           DCP_BUILD_SHA: ${{ github.sha }}
-        run: cargo build --release --target ${{ matrix.target }} --bin dcp
-      - name: Package tarball
         run: |
+          cargo build --release --target aarch64-apple-darwin --bin dcp
+          cargo build --release --target x86_64-apple-darwin --bin dcp
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/dcp" dist/dcp
+          lipo -create \
+            target/aarch64-apple-darwin/release/dcp \
+            target/x86_64-apple-darwin/release/dcp \
+            -output dist/dcp
           cp cli/dcp.sh dist/dcp.sh
-          tar -czf "dist/dcp-macos-${{ matrix.arch }}.tar.gz" -C dist dcp dcp.sh
+          tar -czf dist/dcp-macos-universal.tar.gz -C dist dcp dcp.sh
           rm -f dist/dcp dist/dcp.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: dcp-macos-${{ matrix.arch }}
-          path: dist/dcp-macos-${{ matrix.arch }}.tar.gz
+          name: dcp-macos-universal
+          path: dist/dcp-macos-universal.tar.gz
 
   release:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
@@ -214,8 +209,7 @@ jobs:
               "windows-x86_64-setup": "dcp-windows-amd64-setup.exe",
               "linux-x86_64-musl": "dcp-linux-musl-amd64.tar.gz",
               "linux-aarch64-musl": "dcp-linux-musl-arm64.tar.gz",
-              "macos-aarch64": "dcp-macos-arm64.tar.gz",
-              "macos-x86_64": "dcp-macos-amd64.tar.gz",
+              "macos-universal": "dcp-macos-universal.tar.gz",
           }
           platforms = {k: entry(v) for k, v in candidates.items() if entry(v) is not None}
 

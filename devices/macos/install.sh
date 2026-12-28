@@ -10,11 +10,7 @@ BIN_DIR="/usr/local/bin"
 PLIST="${HOME}/Library/LaunchAgents/in.n1n4u.dcp.plist"
 
 ARCH="$(uname -m)"
-case "$ARCH" in
-  arm64|aarch64) ASSET="dcp-macos-arm64.tar.gz" ;;
-  x86_64) ASSET="dcp-macos-amd64.tar.gz" ;;
-  *) echo "Unsupported architecture: $ARCH"; exit 1 ;;
-esac
+ASSET="dcp-macos-universal.tar.gz"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
