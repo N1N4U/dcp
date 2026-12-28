@@ -496,16 +496,20 @@ async fn oauth_register(
         .register_oauth_client(client_name, redirect_uris, with_secret)
         .await
     {
-        Ok(client) => (StatusCode::CREATED, Json(json!({
-            "client_id": client.client_id,
-            "client_secret": client.client_secret,
-            "client_name": client.client_name,
-            "redirect_uris": client.redirect_uris,
-            "token_endpoint_auth_method": auth_method,
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-        })))
-            .into_response(),
+        Ok(client) => {
+            let mut resp = json!({
+                "client_id": client.client_id,
+                "client_name": client.client_name,
+                "redirect_uris": client.redirect_uris,
+                "token_endpoint_auth_method": auth_method,
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            });
+            if let Some(secret) = client.client_secret {
+                resp["client_secret"] = Value::String(secret);
+            }
+            (StatusCode::CREATED, Json(resp)).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),
