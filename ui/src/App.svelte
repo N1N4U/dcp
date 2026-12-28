@@ -726,7 +726,7 @@
                   {#if updateInfo?.error}
                     {updateInfo.error}
                   {:else if updateInfo}
-                    Latest: {updateInfo.latest_version} {updateInfo.update_available ? "— update available" : "— up to date"}
+                    Current: {updateInfo.current_version} · Latest: {updateInfo.latest_version} {updateInfo.update_available ? "— update available" : "— up to date"}
                   {:else}
                     Check for new DCP releases and verify integrity.
                   {/if}

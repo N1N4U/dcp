@@ -122,6 +122,13 @@ fn main() {
     }
 
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Keep DCP and its system tray alive when closing the window.
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(|app| {
             let open_item = MenuItem::with_id(app, "open", "Open DCP", true, None::<&str>)?;
             let browser_item = MenuItem::with_id(app, "browser", "Open in Browser (:5555)", true, None::<&str>)?;

@@ -22,8 +22,9 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-<!-- Drop a hero screenshot at docs/images/dashboard.png to show it here -->
-<!-- <p align="center"><img src="docs/images/dashboard.png" width="100%" alt="DCP Dashboard" /></p> -->
+<p align="center">
+  <img src="docs/images/dashboard.png" width="100%" alt="DCP Dashboard" />
+</p>
 
 ---
 
@@ -42,22 +43,28 @@ DCP runs quietly in the background and gives AI assistants like Gemini, Claude, 
 
 ## Quick Start
 
-### 1. Install
-Download the latest Windows installer (`dcp-windows-amd64-setup.exe`) from [Releases](https://github.com/N1N4U/dcp/releases) and run the wizard. Pick your ports and connection mode during setup.
+### Windows
+Download the latest installer (`dcp-windows-amd64-setup.exe`) from [Releases](https://github.com/N1N4U/dcp/releases) and run the wizard. Pick your ports and connection mode during setup.
 
-### 2. Create a key
-Open **DCP**, go to **Keys**, and generate a `dcp-` API key. Save it — only its hash is stored on disk.
+### Linux / VPS (Debian, Ubuntu, Alpine)
+```sh
+curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/deploy/install.sh | sh
+```
 
-### 3. Connect your AI
-Click **Copy URL** on the dashboard and pick your client:
-
-- **Gemini Web** — paste your `/dcp` URL, leave Client ID/Secret empty, and approve with your `dcp-` key on the consent page.
-- **Claude / ChatGPT** — use `https://your-domain/dcp?access_token=dcp-YOUR_KEY`.
-- **Gemini CLI** — copy the ready-made JSON block into `~/.gemini/settings.json`.
+### Connect your AI
+1. Open **DCP**, go to **Keys**, and generate a `dcp-` API key.
+2. Click **Copy URL** on the dashboard and pick your client:
+   - **Gemini Web** — paste your `/dcp` URL, leave Client ID/Secret empty, and approve with your `dcp-` key on the consent page.
+   - **Claude / ChatGPT** — use `https://your-domain/dcp?access_token=dcp-YOUR_KEY`.
+   - **Gemini CLI** — copy the ready-made JSON block into `~/.gemini/settings.json`.
 
 ---
 
 ## Connection Modes
+
+<p align="center">
+  <img src="docs/images/tunnels.png" width="100%" alt="DCP Tunnel Modes" />
+</p>
 
 | Mode | URL | Account Needed |
 |---|---|---|
@@ -73,28 +80,31 @@ Switch modes, stop/start, or restart tunnels anytime from the dashboard on port 
 ## VPS / Linux Setup
 
 ```sh
-# 1. Initialize
-dcp-core init --admin-port 5555 --mcp-port 55555 --tunnel local
+# 1. Install
+curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/deploy/install.sh | sh
 
-# 2. Create an API key
-dcp-core key create --label gemini --scope "*" --ttl never
+# 2. Initialize
+dcp init --admin-port 5555 --mcp-port 55555 --tunnel local
 
-# 3. Optional: add a hard-jailed repo route
-dcp-core route add myapp /path/to/myapp
+# 3. Create an API key
+dcp key create --label gemini --scope "*" --ttl never
 
-# 4. Start
-dcp-core start
+# 4. Optional: add a hard-jailed repo route
+dcp route add myapp /path/to/myapp
+
+# 5. Start
+dcp start
 ```
 
 Other CLI commands:
 
 ```sh
-dcp-core status
-dcp-core key list
-dcp-core key revoke <ID>
-dcp-core route list
-dcp-core route remove <SLUG>
-dcp-core update [--auto-install]
+dcp status
+dcp key list
+dcp key revoke <ID>
+dcp route list
+dcp route remove <SLUG>
+dcp update [--auto-install]
 ```
 
 **Run as a service:**
