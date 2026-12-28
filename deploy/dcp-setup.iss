@@ -4,7 +4,7 @@
 #define AppVersion "0.1.0"
 #define AppPublisher "N1N4U"
 #define AppURL "https://github.com/N1N4U/dcp"
-#define AppExeName "dcp-core.exe"
+#define AppExeName "dcp.exe"
 
 [Setup]
 AppId={{D6E9C7B2-7A4A-4C9C-9F3E-4B1C8A2D5E01}
@@ -38,23 +38,23 @@ Name: "addpath"; Description: "Add DCP to user PATH"; Flags: checkedonce
 Name: "autostart"; Description: "Start DCP automatically when signing in to Windows"; Flags: checkedonce
 
 [Files]
-Source: "..\target\x86_64-pc-windows-msvc\release\dcp-core.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\desktop\target\x86_64-pc-windows-msvc\release\dcp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\x86_64-pc-windows-msvc\release\dcp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\desktop\target\x86_64-pc-windows-msvc\release\dcp-web.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\desktop\icons\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\DCP"; Filename: "{app}\dcp.exe"; IconFilename: "{app}\icon.ico"
+Name: "{group}\DCP"; Filename: "{app}\dcp-web.exe"; IconFilename: "{app}\icon.ico"
 Name: "{group}\Uninstall DCP"; Filename: "{uninstallexe}"
 
 [Registry]
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addpath; Check: NeedsAddPath('{app}')
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DCP"; ValueData: """{app}\dcp.exe"""; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DCP"; ValueData: """{app}\dcp-web.exe"""; Tasks: autostart
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Parameters: "init --admin-port {code:GetAdminPort} --mcp-port {code:GetMcpPort} --tunnel {code:GetTunnelMode}"; Flags: runhidden waituntilterminated; Check: ConfigMissing
-Filename: "{app}\dcp.exe"; Description: "Open DCP"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\dcp.exe"; Flags: nowait; Check: WizardSilent
+Filename: "{app}\dcp-web.exe"; Description: "Open DCP"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\dcp-web.exe"; Flags: nowait; Check: WizardSilent
 
 [Code]
 var
@@ -120,7 +120,7 @@ var
   ResultCode: Integer;
 begin
   // Cleanly stop running DCP processes before replacing files so no popup ever appears.
-  Exec(ExpandConstant('{cmd}'), '/C taskkill /F /IM dcp.exe /IM dcp-desktop.exe /IM dcp-core.exe /IM cloudflared.exe /IM ngrok.exe >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{cmd}'), '/C taskkill /F /IM dcp-web.exe /IM dcp.exe /IM dcp-desktop.exe /IM dcp-core.exe /IM cloudflared.exe /IM ngrok.exe >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(400);
   Result := '';
 end;
