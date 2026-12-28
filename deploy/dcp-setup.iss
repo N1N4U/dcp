@@ -138,29 +138,84 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
-  RemoveData: Boolean;
-  RemoveCf: Boolean;
-  RemoveNgrok: Boolean;
+  Dlg: TSetupForm;
+  Lbl: TNewStaticText;
+  ChkData: TNewCheckBox;
+  ChkCf: TNewCheckBox;
+  ChkNgrok: TNewCheckBox;
+  BtnOk: TNewButton;
+  BtnCancel: TNewButton;
 begin
   if CurUninstallStep = usUninstall then
   begin
     Exec(ExpandConstant('{cmd}'), '/C taskkill /F /IM dcp-web.exe /IM dcp.exe /IM cloudflared.exe /IM ngrok.exe >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     if not UninstallSilent then
     begin
-      RemoveData := MsgBox('Also delete all DCP data (config.toml, encrypted vault.enc, API keys, and audit logs)?' + #13#10 + 'Click No to keep your data for future reinstalls.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
-      if RemoveData then
-      begin
-        DelTree(ExpandConstant('{userappdata}\dcp'), True, True, True);
-        DelTree(ExpandConstant('{localappdata}\dcp'), True, True, True);
+      Dlg := CreateCustomForm(ScaleX(380), ScaleY(210), False, True);
+      try
+        Dlg.Caption := 'DCP Uninstall Options';
+        Dlg.Position := poScreenCenter;
+
+        Lbl := TNewStaticText.Create(Dlg);
+        Lbl.Parent := Dlg;
+        Lbl.Caption := 'Select any extra items you want to remove:';
+        Lbl.Left := ScaleX(18);
+        Lbl.Top := ScaleY(16);
+
+        ChkData := TNewCheckBox.Create(Dlg);
+        ChkData.Parent := Dlg;
+        ChkData.Caption := 'Delete all DCP data (config, vault.enc, keys, logs)';
+        ChkData.Left := ScaleX(18);
+        ChkData.Top := ScaleY(48);
+        ChkData.Width := ScaleX(340);
+
+        ChkCf := TNewCheckBox.Create(Dlg);
+        ChkCf.Parent := Dlg;
+        ChkCf.Caption := 'Uninstall cloudflared (Cloudflared / trycloudflare)';
+        ChkCf.Left := ScaleX(18);
+        ChkCf.Top := ScaleY(78);
+        ChkCf.Width := ScaleX(340);
+
+        ChkNgrok := TNewCheckBox.Create(Dlg);
+        ChkNgrok.Parent := Dlg;
+        ChkNgrok.Caption := 'Uninstall ngrok';
+        ChkNgrok.Left := ScaleX(18);
+        ChkNgrok.Top := ScaleY(108);
+        ChkNgrok.Width := ScaleX(340);
+
+        BtnOk := TNewButton.Create(Dlg);
+        BtnOk.Parent := Dlg;
+        BtnOk.Caption := 'Uninstall';
+        BtnOk.ModalResult := mrOk;
+        BtnOk.Default := True;
+        BtnOk.Left := ScaleX(196);
+        BtnOk.Top := ScaleY(152);
+        BtnOk.Width := ScaleX(80);
+
+        BtnCancel := TNewButton.Create(Dlg);
+        BtnCancel.Parent := Dlg;
+        BtnCancel.Caption := 'Skip';
+        BtnCancel.ModalResult := mrCancel;
+        BtnCancel.Cancel := True;
+        BtnCancel.Left := ScaleX(284);
+        BtnCancel.Top := ScaleY(152);
+        BtnCancel.Width := ScaleX(80);
+
+        if Dlg.ShowModal = mrOk then
+        begin
+          if ChkData.Checked then
+          begin
+            DelTree(ExpandConstant('{userappdata}\dcp'), True, True, True);
+            DelTree(ExpandConstant('{localappdata}\dcp'), True, True, True);
+          end;
+          if ChkCf.Checked then
+            Exec(ExpandConstant('{cmd}'), '/C winget uninstall --id Cloudflare.cloudflared --silent >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+          if ChkNgrok.Checked then
+            Exec(ExpandConstant('{cmd}'), '/C winget uninstall --id Ngrok.Ngrok --silent >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        end;
+      finally
+        Dlg.Free;
       end;
-
-      RemoveCf := MsgBox('Also uninstall cloudflared (used by Cloudflared & trycloudflare)?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
-      if RemoveCf then
-        Exec(ExpandConstant('{cmd}'), '/C winget uninstall --id Cloudflare.cloudflared --silent >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-
-      RemoveNgrok := MsgBox('Also uninstall ngrok?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
-      if RemoveNgrok then
-        Exec(ExpandConstant('{cmd}'), '/C winget uninstall --id Ngrok.Ngrok --silent >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     end;
   end;
 end;
