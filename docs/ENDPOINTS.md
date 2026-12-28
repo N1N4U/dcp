@@ -1,179 +1,98 @@
-# DCP — Device Control Protocol (MCP, Auth & Admin Endpoints)
+# DCP — Endpoints & Tool Reference
 
-This document covers:
-1. **Existing endpoints & tools** carried over from `trash/local-bridge-mcp` (read-only reference).
-2. **New DCP endpoints** (HTTP routes, multi-repo routing, auth providers, admin API, and new MCP tools).
+Complete reference for DCP's HTTP routes, OAuth 2.1 flow, Admin API, and compressed MCP toolset.
 
 ---
 
-## 1. HTTP & Protocol Routes
+## 1. Public / Tunnel-Facing MCP Port
 
-### 1.1 Existing in `local-bridge-mcp`
+Default bind: `127.0.0.1:55555` (user-configurable). All MCP and OAuth routes live on this port so a single tunnel URL handles everything without exposing the Admin UI.
 
 | Method | Path | Auth | Purpose |
-|--------|------|------|---------|
-| `POST` / `GET` / `DELETE` | `/mcp` | Bearer / `X-LocalBridge-Token` / `?access_token=` | Streamable HTTP MCP transport (`Mcp-Session-Id` session header) |
-| `OPTIONS` | `*` | None | CORS preflight |
-| `GET` | `/.well-known/oauth-protected-resource` | None | RFC 9728 OAuth protected resource metadata |
-| `GET` | `/.well-known/oauth-protected-resource/mcp` | None | Path-scoped variant of above |
+|---|---|---|---|
+| `GET` | `/health` | None | Liveness probe (tunnel health & watchdog) |
+| `POST` / `GET` / `DELETE` | `/dcp` | Bearer / `X-LocalBridge-Token` / `?access_token=` | Default MCP endpoint (uses `default_profile`, default `full`) |
+| `POST` / `GET` / `DELETE` | `/dcp/coding` | Same | Shorthand for `coding` profile (9 tools) |
+| `POST` / `GET` / `DELETE` | `/dcp/ops` | Same | Shorthand for `ops` profile (no desktop GUI) |
+| `POST` / `GET` / `DELETE` | `/dcp/db` | Same | Shorthand for `db` profile (databases) |
+| `POST` / `GET` / `DELETE` | `/dcp/desktop` | Same | Shorthand for `desktop` profile (GUI + CDP) |
+| `POST` / `GET` / `DELETE` | `/dcp/full` | Same | Shorthand for `full` profile (all host-available tools) |
+| `POST` / `GET` / `DELETE` | `/dcp/p/{profile}` | Same | Named profile endpoint (built-in or custom in `config.toml`) |
+| `POST` / `GET` / `DELETE` | `/dcp/d/{slug}` | Same | Hard-jailed single-folder / repo route |
+| `POST` / `GET` / `DELETE` | `/mcp`, `/mcp/d/{slug}`, `/mcp/p/{profile}` | Same | Backwards-compatible aliases for `/dcp*` |
+| `GET` | `/.well-known/oauth-protected-resource` | None | RFC 9728 OAuth protected resource metadata (+ `/dcp*` & `/mcp*` variants) |
 | `GET` | `/.well-known/oauth-authorization-server` | None | RFC 8414 OAuth AS metadata |
-| `GET` | `/.well-known/openid-configuration` | None | OIDC discovery alias (for Gemini/other clients) |
+| `GET` | `/.well-known/openid-configuration` | None | OIDC discovery alias |
 | `POST` | `/oauth/register` | None | Dynamic Client Registration (RFC 7591) |
-| `GET` / `POST` | `/oauth/authorize` | Master token (form) | Consent page issuing authorization code |
-| `POST` | `/oauth/token` | Auth code / refresh | Token exchange (`authorization_code`, `refresh_token`) |
+| `GET` / `POST` | `/oauth/authorize` | `dcp-` key (form) | Consent page issuing authorization code |
+| `POST` | `/oauth/token` | Auth code / refresh | Token exchange (`authorization_code`, `refresh_token`, S256 PKCE) |
+| `GET` | `/ui/*` *(optional)* | Session | Mounted only when `expose_ui = true` |
 
-### 1.2 New in DCP (Public / Tunnel-facing MCP port)
+---
 
-Default bind: `127.0.0.1:55555` (user-configurable during install & in dashboard).
+## 2. Admin UI Port (Local Only)
 
-All MCP endpoints **and** auth/OAuth login routes live on this port so a single tunnel URL (Cloudflare, ngrok, etc.) handles everything without exposing the admin dashboard.
-
-| Method | Path | Auth | Purpose |
-|--------|------|------|---------|
-| `GET` | `/health` | None | Lightweight liveness probe (used by 5s watchdog & tunnels) |
-| `POST` / `GET` / `DELETE` | `/mcp` | Scoped API Key / OAuth token | Default PC mode (starts at user home dir, can access configured drives/partitions) |
-| `POST` / `GET` / `DELETE` | `/mcp/d/{slug}` | Scoped API Key / OAuth token | Hard-jailed single-repo/folder endpoint (e.g. `https://pc.n1n4u.in/mcp/d/myapp`) |
-| `POST` / `GET` / `DELETE` | `/mcp/p/{profile}` | Scoped API Key / OAuth token | Named profile endpoint (e.g. `coding`, `readonly`, `ops`) with custom tool/sensitive rules |
-| `GET` | `/.well-known/oauth-protected-resource/mcp/d/{slug}` | None | Per-repo OAuth discovery so Gemini/Claude bind OAuth to that exact repo URL |
-| `GET` | `/.well-known/oauth-protected-resource/mcp/p/{profile}` | None | Per-profile OAuth discovery |
-| `GET` | `/auth/google/login` | None | Start Google OAuth 2.0 login (PKCE + `state`) |
-| `GET` | `/auth/google/callback` | None | Google OAuth callback (verifies allowlisted email/sub) |
-| `GET` | `/auth/discord/login` | None | Start Discord OAuth 2.0 login (PKCE + `state`) |
-| `GET` | `/auth/discord/callback` | None | Discord OAuth callback (verifies allowlisted Discord user ID) |
-| `POST` | `/auth/password/login` | Username + Password | Local login (Argon2id hash verification, rate-limited) |
-| `POST` | `/auth/logout` | Session cookie | Revoke current browser/OAuth consent session |
-| `GET` | `/ui/*` *(optional)* | Session cookie | Mounted **only** if user enables single-tunnel UI sharing (`expose_ui = true`) |
-
-### 1.3 New in DCP (Admin UI port — separate by default)
-
-Default bind: `127.0.0.1:5555` (user-configurable). Never exposed publicly unless explicitly toggled or routed via a separate Cloudflare Tunnel hostname (e.g. `admin.pc.n1n4u.in`).
+Default bind: `127.0.0.1:5555` (user-configurable). Protected by an in-memory startup `admin_token` (`x-dcp-admin` header, `Authorization: Bearer`, or `?admin_token=` for SSE).
 
 | Method | Path | Purpose |
-|--------|------|---------|
-| `GET` | `/` & `/assets/*` | Embedded Svelte 5 static bundle (zero RAM when idle; runs in browser) |
-| `GET` | `/api/status` | Daemon uptime, OS, active tunnel URL, reconnect state, wake count, RAM usage |
-| `GET` / `PUT` | `/api/config` | Read/update ports, default root, sensitive mode (`strict` / `idc`), auto-accept mode |
-| `GET` / `POST` / `DELETE` | `/api/routes` & `/api/routes/{slug}` | Manage `/mcp/d/{slug}` folder aliases and `/mcp/p/{profile}` presets |
-| `GET` / `POST` / `DELETE` | `/api/keys` & `/api/keys/{id}` | Create/list/revoke API keys (persistent or TTL like `10m`, `24h`, `never`) scoped to `/mcp` or `/mcp/d/{slug}` |
-| `GET` / `POST` / `DELETE` | `/api/oauth/clients` & `/api/oauth/sessions` | Inspect/revoke connected Gemini/Claude/ChatGPT OAuth clients and refresh tokens |
-| `GET` / `PUT` | `/api/auth/providers` | Configure Username/Password, Google OAuth, Discord OAuth allowlists |
-| `GET` / `POST` | `/api/tunnel` & `/api/tunnel/{action}` | Inspect/switch/restart mode (`local`, `cloudflare-quick`, `cloudflare-named`, `ngrok`) |
-| `POST` | `/api/tunnel/check-deps` | Detect if `cloudflared` / `ngrok` is installed and install/update on demand |
-| `GET` | `/api/audit` | Paginated audit log (no raw file contents or secret values) |
-| `GET` | `/api/events` | SSE stream pushing tunnel status, reconnects, and live tool call logs to the dashboard |
-| `GET` / `POST` | `/api/system/keep-awake` | Toggle opt-in stay-awake mode (`SetThreadExecutionState` / `systemd-inhibit`) |
+|---|---|---|
+| `GET` | `/` & `/assets/*` | Embedded Svelte 5 dashboard |
+| `GET` | `/api/status` | Uptime, OS, hostname, RAM, CPU %, active profile, tunnel state |
+| `GET` / `PUT` | `/api/config` | Read/update `sensitive_mode`, `default_profile`, `expose_ui`, `auto_accept`, `retry_interval_secs`, tunnel fields |
+| `GET` / `POST` / `DELETE` | `/api/routes` & `/api/routes/{slug}` | Manage `/dcp/d/{slug}` hard-jailed folder routes |
+| `GET` / `POST` / `DELETE` | `/api/keys` & `/api/keys/{id}` | Create/list/revoke Argon2id-hashed `dcp-` API keys |
+| `GET` | `/api/tunnel` | Current tunnel mode, status, public URL, vault secret flags |
+| `POST` | `/api/tunnel/configure` | Save mode/domain/tokens and optionally restart tunnel |
+| `POST` | `/api/tunnel/stop` | Stop the active tunnel process |
+| `POST` | `/api/tunnel/restart` | Restart the active tunnel process |
+| `POST` | `/api/tunnel/check-deps` | Check if `cloudflared` and `ngrok` CLIs are installed |
+| `POST` | `/api/tunnel/install-dep` | Install missing `cloudflared` or `ngrok` CLI |
+| `GET` | `/api/update/check` | Check GitHub `latest.json` against current version & build SHA |
+| `POST` | `/api/update/download` | Download, verify SHA-256, and launch `/SILENT` installer on Windows |
+| `GET` | `/api/audit` | Recent tool call audit entries (expandable request/output inspector) |
+| `GET` | `/api/events` | SSE stream pushing live tool calls and tunnel state updates |
 
 ---
 
-## 2. Existing MCP Tools (`local-bridge-mcp` — 37 tools)
+## 3. MCP Tools (18 Flat-Schema Tools)
 
-### 2.1 Files & Directories (11 — portable)
-| Tool | Purpose |
-|------|---------|
-| `read_file` | Read file contents (line/range bounded) |
-| `glob_files` | Find files matching glob pattern |
-| `search_file` | Ripgrep-style content search |
-| `write_file` | Replace entire file |
-| `edit_file` | Surgical exact-text replacement |
-| `apply_patch` | Apply structured multi-file patch |
-| `undo_edit` | Revert most recent bridge edit |
-| `create_file` | Create new file |
-| `delete_file` | Delete file (respects protected paths unless IDC mode) |
-| `create_directory` | Create directory |
-| `delete_directory` | Delete directory tree |
+All tool schemas use flat JSON objects with `op` enums (no `oneOf`/`anyOf`) for full compatibility across Gemini, Claude, ChatGPT, and CLI MCP clients.
 
-### 2.2 Git (6 — portable via `git` CLI)
-| Tool | Purpose |
-|------|---------|
-| `git_status` | Porcelain status summary |
-| `git_branch` | Current branch & upstream |
-| `git_diff` | Bounded unstaged diff |
-| `git_log` | Commit history |
-| `git_show` | Show commit/revision |
-| `git_staged_diff` | Staged diff |
+| Tool | Risk | Auto-Show Rule | Operations / Options |
+|---|---|---|---|
+| `read_file` | `read` | Always | `path`, `offset` (1-based), `limit`, `tail_lines`, `binary_b64` |
+| `read_files` | `read` | Always | `paths[]`, `limit`, `max_bytes_per_file` (shared 64 KB cap) |
+| `apply_patch` | `edit` | Always | `edits[]` (`op: edit\|create\|delete`), `dry_run`, returns per-edit JSON status |
+| `fs_write` | `edit` | Always | `op: create\|write\|edit\|delete\|undo\|mkdir\|rmdir\|move\|copy` |
+| `fs_find` | `read` | Always | `op: list\|stat\|glob\|search\|disk_usage` (`include`, `is_regex`, `case_sensitive`, `max_results`, default ignores) |
+| `run` | `system` | Always | `command`, `commands[]` (sequential batch), `shell`, or `lang`+`code` (last 200 lines / 16 KB cap) |
+| `proc` | `system` | Always | `op: start\|list\|output\|stop\|os_list\|os_kill` (output capped to last 200 lines / 16 KB) |
+| `sys` | `read` | Always | `op: stats\|drives\|ports\|env\|service\|toolchains\|test\|check` (`test` enforces writable check) |
+| `transfer` | `edit` | Always | `op: download\|zip\|unzip\|http_local` |
+| `git_read` | `read` | Always | `op: status\|branch\|diff\|staged_diff\|show\|log` (`path`, `max_lines` default 300) |
+| `git_write` | `edit` | Always | `op: add\|commit\|checkout\|pull\|push` |
+| `context` | `edit` | Always | `op: get\|set` |
+| `bridge` | `read` | Always | `op: status\|logs` |
+| `net` | `read` | Always | `op: ping\|dns\|public_ip` |
+| `docker` | `system` | `docker` or `podman` on `PATH` | `op: ps\|logs\|restart` (logs capped to last 200 lines / 16 KB) |
+| `db_query` | `system` | `sqlite3`, `psql`, or `redis-cli` on `PATH` | `engine: sqlite\|postgres\|redis`, `query`, `path`/`dsn`/`url` |
+| `desktop` | `system` | GUI session detected | `op: screenshot\|mouse\|type_text\|hotkey\|get_clipboard\|set_clipboard\|open\|notify` |
+| `browser` | `system` | GUI session detected | `op: list_tabs\|open_tab` (CDP port default `9222`) |
 
-### 2.3 Execution, Processes & Runtime (12 — portable)
-| Tool | Purpose |
-|------|---------|
-| `run_command` | Run finite shell command (timeout + bounded output + redaction) |
-| `start_process` | Launch background managed process |
-| `read_process_output` | Read managed process stdout/stderr |
-| `send_process_input` | Write to managed process stdin |
-| `stop_process` | Graceful stop / force kill |
-| `list_processes` | List bridge-managed processes |
-| `read_terminal` | Recent output from managed processes |
-| `run_tests` | Auto-detect and run project test suite |
-| `list_local_servers` | Listening localhost ports inferred from managed processes |
-| `http_request` | HTTP requests to `localhost` / `127.0.0.1` |
-| `get_environment` | Safe OS/runtime metadata (no secret env dumps unless IDC mode) |
-| `get_workspace_info` | Root folders, detected project type, git summary |
+### Read-Only Enforcement
+When `read_only = true` on a route or profile, `tools/list` returns only `read` tools, and write/system calls are rejected inside `call_tool()`.
 
-### 2.4 Shared Agent Context (2 — portable)
-| Tool | Purpose |
-|------|---------|
-| `get_project_context` | Read persisted cross-agent project notes |
-| `update_project_context` | Save summary, tasks, TODOs, conventions |
-
-### 2.5 VS Code–Coupled (6 — why they differ outside VS Code)
-| Tool | Why it depended on VS Code | Plan in PC Bridge |
-|------|---------------------------|-------------------|
-| `get_active_editor` | Reads the open tab, cursor line & selection inside VS Code | Drop in headless mode; future optional VS Code companion extension can push this to the Rust daemon |
-| `get_diagnostics` | Reads red squigglies from VS Code's live language servers | Optional Phase 2: run CLI checkers (`cargo check`, `tsc --noEmit`, `ruff`) or LSP |
-| `lsp_document_symbols` | Calls `vscode.executeDocumentSymbolProvider` | Optional Phase 2: talk directly to `rust-analyzer` / `tsserver` / `pyright` |
-| `lsp_go_to_definition` | Calls `vscode.executeDefinitionProvider` | Optional Phase 2: direct LSP proxy |
-| `lsp_find_references` | Calls `vscode.executeReferenceProvider` | Optional Phase 2: direct LSP proxy |
-| `lsp_hover` | Calls `vscode.executeHoverProvider` | Optional Phase 2: direct LSP proxy |
+### Legacy Tool Aliases
+Older tool names (`git_status`, `git_diff`, `docker_ps`, `sqlite_query`, `take_screenshot`, `list_directory`, `search_file`, `glob_files`, `run_command`, etc.) remain wired inside `call_tool()` as silent aliases so existing prompts continue working without inflating `tools/list`.
 
 ---
 
-## 3. New MCP Tools We Can Create for DCP
+## 4. Built-In Profiles
 
-Grouped so you can enable/disable whole categories per endpoint (`/mcp`, `/mcp/d/{slug}`, `/mcp/p/{profile}`).
-
-### 3.1 Whole-PC & Storage Discovery
-| Tool | Purpose |
-|------|---------|
-| `list_drives` | List drives/partitions/mount points (`C:\`, `D:\`, `/`, `/mnt/...`) with free/total space |
-| `list_directory` | Browse directory entries (size, modified time, type) across home or other partitions |
-| `file_stat` | File/folder metadata, permissions, SHA-256 hash |
-| `move_path` | Rename or move files/directories |
-| `copy_path` | Copy files/directories |
-| `list_routes` | List registered `/mcp/d/{slug}` project aliases |
-
-### 3.2 System Monitoring & Control
-| Tool | Purpose |
-|------|---------|
-| `get_system_stats` | CPU, RAM, disk, network, uptime, battery/charging state, hostname |
-| `list_os_processes` | Inspect running OS processes (PID, name, CPU, RAM) |
-| `kill_os_process` | Terminate a process by PID (policy-gated) |
-| `list_listening_ports` | Actual local TCP listening ports across the PC |
-| `get_clipboard` / `set_clipboard` | Read/write clipboard (optional, off by default on headless VPS) |
-| `send_notification` | Native OS desktop notification |
-| `open_path_or_url` | Open file or URL in default OS app (desktop only) |
-| `service_status` | Inspect `systemd` / OpenRC / Windows service status |
-
-### 3.3 Git Write & Repo Management (beyond read-only)
-| Tool | Purpose |
-|------|---------|
-| `git_add` | Stage specific files |
-| `git_commit` | Create commit |
-| `git_checkout` | Switch or create branch |
-| `git_clone` | Clone repo into a folder and optionally register `/mcp/d/{slug}` |
-| `git_pull` / `git_push` | Sync with remote |
-
-### 3.4 Transfer & Diagnostics
-| Tool | Purpose |
-|------|---------|
-| `read_file_binary_b64` | Bounded binary read (screenshots/small assets) |
-| `download_file` | Fetch a URL directly to disk on the PC |
-| `run_diagnostics` | Headless CLI check (`cargo check`, `tsc --noEmit`, `eslint`, `ruff`, `go vet`) |
-| `tail_log` | Efficiently tail large log files (last N lines or byte offset) |
-| `disk_usage` | Directory size summary (find what's eating disk space) |
-| `archive_extract` / `archive_create` | Zip / tar.gz handling |
-
-### 3.5 Bridge Self-Management (optional, owner-scoped only)
-| Tool | Purpose |
-|------|---------|
-| `bridge_status` | Tunnel health, uptime, reconnect count, active MCP sessions |
-| `bridge_register_route` | Register a new `/mcp/d/{slug}` folder mapping from chat |
-| `bridge_logs` | Read recent redacted daemon logs |
+| Profile | Route | Tools Included |
+|---|---|---|
+| `full` *(default)* | `/dcp`, `/dcp/full` | All 18 tools (auto-filtered to 14–18 for current host) |
+| `coding` | `/dcp/coding` | `read_file`, `read_files`, `apply_patch`, `fs_write`, `fs_find`, `run`, `git_read`, `git_write`, `context` (9 tools) |
+| `ops` | `/dcp/ops` | Everything except `desktop` and `browser` |
+| `db` | `/dcp/db` | `db_query`, `read_file`, `fs_find`, `bridge` |
+| `desktop` | `/dcp/desktop` | `desktop`, `browser`, `read_file`, `fs_find` |
