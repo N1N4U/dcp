@@ -3,10 +3,11 @@
 All notable changes to DCP are documented here.
 
 ## Unreleased (dev)
-- Compressed 73 legacy MCP tools into **18 flat-schema tools** with runtime OS/CLI auto-detection (no GUI tools on headless VPS, no Docker/DB tools when CLIs are missing).
-- Added shorthand profile URLs: `/dcp/coding`, `/dcp/ops`, `/dcp/db`, `/dcp/desktop`, `/dcp/full`.
-- Added 1-based line ranges and `tail_lines` to `read_file`, batch `read_files`, compact `list`, regex + include-glob search, and output caps (`200 lines / 16 KB`).
-- Added sequential `commands[]` batch execution to `run` and per-edit status + `dry_run` to `apply_patch`.
-- Added auto-update on startup, 5-minute background update check, SHA-based version comparison, and config preservation across updates.
-- Added tunnel Stop/Start & Restart controls, transparent app icons, and cleaner API Keys table.
+- **Multi-platform parallel CI:** Windows (`setup.exe` online bootstrapper + `portable.zip`), Linux VPS/Desktop (`dcp-linux-amd64.tar.gz` + `dcp-linux-arm64.tar.gz`), and macOS universal (`dcp-macos-universal.dmg` via `lipo`).
+- **Auto-generated release notes** included in GitHub Releases and `latest.json`, displayed in the **Updates** tab.
+- **Windows direct `portable.zip` updates** and custom **Uninstall** prompts (keep/delete data, remove `cloudflared`/`ngrok`) plus **Settings → Danger Zone → Uninstall** button.
+- **Verified with Gemini, Claude, and ChatGPT** (removed `/.well-known/openid-configuration` alias and omitted `null` `client_secret` in RFC 7591 registration).
+- **UI polish:** single collapsible sidebar, custom animated dropdowns (`Select.svelte`), motion polish, dedicated Updates & Live Logs tabs, categorized Settings (startup toggles, ports, retention, encrypted backup/restore), Connected OAuth Clients list, top-center toasts, duplicate key validation, and friendly client-name detection.
+- **Binary rename:** always-on daemon is `dcp.exe`, Tauri UI launcher + tray is `dcp-web.exe`.
+- **18 flat-schema MCP tools** (compressed from 73) with runtime OS/CLI auto-detection, line ranges, batch `read_files`, regex search, `commands[]` batching, and output caps.
 - Switched license to **GPL-3.0**.

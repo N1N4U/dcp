@@ -44,22 +44,20 @@ DCP runs quietly in the background and gives AI assistants like Gemini, Claude, 
 ## <img src="https://api.iconify.design/lucide/download.svg?color=%2358a6ff" width="18" align="absmiddle" /> Quick Start
 
 ### ▸ Windows
-Download the latest installer (`dcp-windows-amd64-setup.exe`) from [Releases](https://github.com/N1N4U/dcp/releases) and run the wizard. Pick your ports and connection mode during setup.
+Download the online installer (`dcp-windows-amd64-setup.exe`, ~1.9 MB) from [Releases](https://github.com/N1N4U/dcp/releases) — it fetches `dcp-windows-amd64-portable.zip`, sets up PATH/autostart, and handles uninstall (with options to keep/delete data and remove `cloudflared`/`ngrok`).
 
-### ▸ Linux / VPS (Debian, Ubuntu, Alpine)
+### ▸ Linux / VPS (Debian, Ubuntu, Fedora, Arch, Alpine — `amd64` & `arm64`)
 ```sh
 curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/devices/vps/install.sh | sh
 ```
 
-### ▸ Linux Desktop (AppImage + Daemon)
+### ▸ Linux Desktop (`amd64` & `arm64`)
 ```sh
 curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/devices/linux/install.sh | sh
 ```
 
 ### ▸ macOS (Apple Silicon & Intel)
-```sh
-curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/devices/macos/install.sh | sh
-```
+Download the universal installer (`dcp-macos-universal.dmg`) from [Releases](https://github.com/N1N4U/dcp/releases).
 
 ### ▸ Connect your AI
 1. Open **DCP**, go to **API Keys**, and generate a `dcp-` API key.
@@ -138,11 +136,11 @@ There are no accounts and no telemetry. Everything stays on your machine except 
 
 ## <img src="https://api.iconify.design/lucide/map.svg?color=%2358a6ff" width="18" align="absmiddle" /> Roadmap
 
-- [x] Windows desktop app (`dcp` daemon + `dcp-web` UI) with auto-updating setup wizard
+- [x] Windows desktop app (`dcp` + `dcp-web`) with tiny online `setup.exe`, `portable.zip` updates, and custom uninstaller
 - [x] Verified with **Gemini**, **Claude**, and **ChatGPT** over `local`, `ngrok`, `trycloudflare`, and `Cloudflared`
 - [x] 18 flat-schema tools with OS/CLI auto-detection
-- [ ] Linux VPS & Desktop builds (`amd64` + `arm64`, static `musl` & AppImage)
-- [ ] macOS build (`arm64` + `amd64` DMG)
+- [x] Linux VPS & Desktop builds (`amd64` + `arm64`) with interactive `install.sh` and `dcp.sh`
+- [x] macOS universal `.dmg` (`lipo`: Apple Silicon + Intel)
 - [ ] Android companion app (Flutter universal APK)
 - [ ] Code-signed installers
 
