@@ -54,7 +54,9 @@
   let status = $state(null);
   let tunnelInfo = $state(null);
   let keys = $state([]);
+  let oauthClients = $state([]);
   let audit = $state([]);
+  let liveLogs = $state([]);
   let deps = $state([]);
   let newKey = $state("");
   let notice = $state("");
@@ -64,6 +66,10 @@
   let installMsg = $state("");
   let expandedAudit = $state({});
   let logMsg = $state("");
+  let editAdminPort = $state(5555);
+  let editMcpPort = $state(55555);
+  let portsInitialized = false;
+  let restoreInput = $state(null);
 
   function toggleAudit(key) {
     expandedAudit = { ...expandedAudit, [key]: !expandedAudit[key] };
@@ -122,16 +128,23 @@
 
   async function refresh() {
     try {
-      const [s, t, k, a] = await Promise.all([
+      const [s, t, k, o, a] = await Promise.all([
         apiFetch("/api/status").then((res) => res.json()),
         apiFetch("/api/tunnel").then((res) => res.json()),
         apiFetch("/api/keys").then((res) => res.json()),
+        apiFetch("/api/oauth/clients").then((res) => res.json()).catch(() => []),
         apiFetch("/api/audit").then((res) => res.json()),
       ]);
       status = s;
       tunnelInfo = t;
       keys = k;
+      oauthClients = Array.isArray(o) ? o : [];
       audit = a;
+      if (!portsInitialized && s?.admin_port) {
+        editAdminPort = s.admin_port;
+        editMcpPort = s.mcp_port;
+        portsInitialized = true;
+      }
       if (!notice) {
         selectedMode = t.mode;
         publicUrl = t.public_url ?? "";
@@ -270,9 +283,10 @@
     }).then((r) => r.json());
     if (res.key) {
       newKey = res.key;
-      if (res.id) {
-        keySecrets = { ...keySecrets, [res.id]: res.key };
-        selectedKeyId = res.id;
+      const kid = res.meta?.id ?? res.id;
+      if (kid) {
+        keySecrets = { ...keySecrets, [kid]: res.key };
+        selectedKeyId = kid;
       }
       showToast("API key created");
     }
@@ -304,6 +318,48 @@
     await refresh();
   }
 
+  async function exportBackup() {
+    try {
+      const data = await apiFetch("/api/backup/export").then((r) => r.json());
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `dcp-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("Encrypted backup exported");
+    } catch {
+      showToast("Backup export failed");
+    }
+  }
+
+  async function restoreBackup(e) {
+    const file = e.target?.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const json = JSON.parse(text);
+      const res = await apiFetch("/api/backup/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(json),
+      }).then((r) => r.json());
+      showToast(res.ok ? "Backup restored — restart DCP" : res.error);
+    } catch {
+      showToast("Invalid backup file");
+    }
+    e.target.value = "";
+  }
+
+  async function savePorts() {
+    await updateConfig({
+      admin_port: Number(editAdminPort),
+      mcp_port: Number(editMcpPort),
+    });
+    showToast("Ports saved — restart DCP to apply");
+  }
+
   function copy(text, tag) {
     navigator.clipboard?.writeText(text);
     copied = tag;
@@ -332,8 +388,12 @@
       : "/api/events";
     const es = new EventSource(evUrl);
     es.onmessage = (ev) => {
-      if (typeof ev.data === "string" && (ev.data.startsWith("tool:") || ev.data.startsWith("mcp_init:"))) {
-        triggerFlow();
+      if (typeof ev.data === "string") {
+        const line = `[${new Date().toLocaleTimeString()}] ${ev.data}`;
+        liveLogs = [line, ...liveLogs].slice(0, 200);
+        if (ev.data.startsWith("tool:") || ev.data.startsWith("mcp_init:")) {
+          triggerFlow();
+        }
       }
       refresh();
     };
@@ -429,6 +489,10 @@
         <svg class="ic" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></svg>
         {#if sidebarOpen}<span>Audit Log</span>{/if}
       </button>
+      <button class="sb-nav-btn {activeTab === 'logs' ? 'active' : ''}" title="Live Logs" onclick={() => (activeTab = "logs")}>
+        <svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" /><line x1="8" y1="17" x2="13" y2="17" /></svg>
+        {#if sidebarOpen}<span>Live Logs</span>{/if}
+      </button>
     </nav>
 
     <div class="sb-foot">
@@ -474,6 +538,9 @@
         <span class="crumb-cur">{activeTab === "endpoints" ? displayHost : activeTab}</span>
       </div>
       <div class="row">
+        {#if status?.version}
+          <span class="pill-tag mono">{status.version}</span>
+        {/if}
         {#if activeTab === "endpoints"}
           <button class="btn-primary" onclick={() => (dialog = "copy")}>Copy URL</button>
         {:else if activeTab === "keys"}
@@ -680,6 +747,25 @@
             {/if}
           </section>
 
+          <section class="table-card">
+            <div class="table-head"><h2>Connected OAuth Clients</h2></div>
+            {#if !oauthClients.length}
+              <div class="muted" style="padding:18px">No OAuth clients connected yet.</div>
+            {:else}
+              <table>
+                <thead><tr><th>Client</th><th>Redirect</th></tr></thead>
+                <tbody>
+                  {#each oauthClients as c}
+                    <tr>
+                      <td style="color:#fff;font-weight:500">{c.client_name ?? "OAuth Client"}</td>
+                      <td class="mono muted">{(c.redirect_uris ?? []).join(", ") || "—"}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {/if}
+          </section>
+
         {:else if activeTab === "audit"}
           <section class="table-card">
             <div class="table-head">
@@ -730,6 +816,15 @@
             {/if}
           </section>
 
+        {:else if activeTab === "logs"}
+          <section class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:12px">
+              <div class="card-label" style="margin:0">Live Event Stream</div>
+              <button class="btn" onclick={() => (liveLogs = [])}>Clear View</button>
+            </div>
+            <pre class="audit-pre" style="min-height:360px;max-height:540px;overflow-y:auto;line-height:1.6">{liveLogs.length ? liveLogs.join("\n") : "Waiting for live events (tool calls, tunnel reconnects, config updates)..."}</pre>
+          </section>
+
         {:else if activeTab === "updates"}
           <section class="card">
             <div class="card-label">Updates</div>
@@ -764,8 +859,50 @@
 
         {:else if activeTab === "settings"}
           <section class="card">
-            <div class="card-label">Runtime &amp; Storage</div>
+            <div class="card-label">Startup &amp; Power</div>
             <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
+              <div>
+                <div style="color:#fff;font-weight:500">Start DCP on Windows login</div>
+                <div class="muted" style="font-size:12px">Runs the background daemon automatically when you sign in.</div>
+              </div>
+              <button class="btn" onclick={() => updateConfig({ start_on_login: !(status?.start_on_login ?? true) })}>
+                {status?.start_on_login === false ? "Disabled" : "Enabled"}
+              </button>
+            </div>
+            <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
+              <div>
+                <div style="color:#fff;font-weight:500">Open DCP window on Windows login</div>
+                <div class="muted" style="font-size:12px">Launches the dashboard window automatically at sign-in.</div>
+              </div>
+              <button class="btn" onclick={() => updateConfig({ open_ui_on_login: !status?.open_ui_on_login })}>
+                {status?.open_ui_on_login ? "Enabled" : "Disabled"}
+              </button>
+            </div>
+            <div class="row" style="justify-content:space-between;padding:10px 0">
+              <div>
+                <div style="color:#fff;font-weight:500">Keep Awake (prevent sleep)</div>
+                <div class="muted" style="font-size:12px">Resist OS sleep while DCP is running.</div>
+              </div>
+              <button class="btn" onclick={() => updateConfig({ keep_awake: !status?.keep_awake })}>
+                {status?.keep_awake ? "Enabled" : "Disabled"}
+              </button>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-label">Network &amp; Ports</div>
+            <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
+              <div>
+                <div style="color:#fff;font-weight:500">Admin UI &amp; MCP Ports</div>
+                <div class="muted" style="font-size:12px">Restart DCP after changing ports to apply.</div>
+              </div>
+              <div class="row">
+                <input type="number" style="width:92px" bind:value={editAdminPort} placeholder="Admin" />
+                <input type="number" style="width:92px" bind:value={editMcpPort} placeholder="MCP" />
+                <button class="btn-primary" onclick={savePorts}>Save</button>
+              </div>
+            </div>
+            <div class="row" style="justify-content:space-between;padding:10px 0">
               <div>
                 <div style="color:#fff;font-weight:500">Expose UI on MCP Port</div>
                 <div class="muted" style="font-size:12px">Serve this dashboard under /ui on :{status?.mcp_port ?? 55555}.</div>
@@ -773,6 +910,24 @@
               <button class="btn" onclick={() => updateConfig({ expose_ui: !status?.expose_ui })}>
                 {status?.expose_ui ? "Enabled" : "Disabled"}
               </button>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-label">Logs &amp; Encrypted Backup</div>
+            <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
+              <div>
+                <div style="color:#fff;font-weight:500">Audit Log Retention</div>
+                <div class="muted" style="font-size:12px">Automatically prune older entries from audit.jsonl.</div>
+              </div>
+              <select
+                value={String(status?.audit_retention_days ?? 0)}
+                onchange={(e) => updateConfig({ audit_retention_days: Number(e.currentTarget.value) })}
+              >
+                <option value="0">Keep forever</option>
+                <option value="7">Last 7 days</option>
+                <option value="30">Last 30 days</option>
+              </select>
             </div>
             <div class="row" style="justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)">
               <div>
@@ -788,22 +943,13 @@
             </div>
             <div class="row" style="justify-content:space-between;padding:10px 0">
               <div>
-                <div style="color:#fff;font-weight:500">Updates</div>
-                <div class="muted" style="font-size:12px">
-                  {#if updateInfo?.error}
-                    {updateInfo.error}
-                  {:else if updateInfo}
-                    Current: {updateInfo.current_version} · Latest: {updateInfo.latest_version} {updateInfo.update_available ? "— update available" : "— up to date"}
-                  {:else}
-                    Check for new DCP releases and verify integrity.
-                  {/if}
-                </div>
+                <div style="color:#fff;font-weight:500">Backup &amp; Restore</div>
+                <div class="muted" style="font-size:12px">Exports AES-256-GCM encrypted vault.enc + config.toml (safe for OneDrive/Drive/private repo).</div>
               </div>
               <div class="row">
-                <button class="btn" disabled={updateBusy} onclick={checkUpdate}>{updateBusy ? "Checking..." : "Check Update"}</button>
-                {#if updateInfo?.asset && updateInfo?.update_available}
-                  <button class="btn-primary" disabled={updateBusy} onclick={downloadUpdate}>Install Update</button>
-                {/if}
+                <button class="btn" onclick={exportBackup}>Export</button>
+                <button class="btn" onclick={() => restoreInput?.click()}>Restore</button>
+                <input type="file" accept=".json" style="display:none" bind:this={restoreInput} onchange={restoreBackup} />
               </div>
             </div>
             {#if notice}<div class="mono muted" style="margin-top:8px">{notice}</div>{/if}

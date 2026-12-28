@@ -50,6 +50,8 @@ pub fn build_admin_router(state: Arc<AppState>) -> Router {
         .route("/update/download", post(api_update_download))
         .route("/audit", get(api_audit))
         .route("/audit/clear", post(api_audit_clear))
+        .route("/backup/export", get(api_backup_export))
+        .route("/backup/restore", post(api_backup_restore))
         .route("/events", get(api_events))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -174,7 +176,7 @@ async fn api_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(json!({
         "name": "DCP",
         "full_name": "Device Control Protocol",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::updater::current_version(),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "hostname": sysinfo::System::host_name().unwrap_or_else(|| "this-pc".into()),
@@ -186,6 +188,10 @@ async fn api_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         "sensitive_mode": cfg.sensitive_mode,
         "default_profile": cfg.default_profile,
         "auto_accept": cfg.auto_accept,
+        "keep_awake": cfg.keep_awake,
+        "audit_retention_days": cfg.audit_retention_days,
+        "start_on_login": cfg.start_on_login,
+        "open_ui_on_login": cfg.open_ui_on_login,
         "retry_interval_secs": cfg.retry_interval_secs,
         "default_root": cfg.default_root,
         "active_sessions": sessions.len(),
@@ -205,6 +211,12 @@ struct PatchConfig {
     default_profile: Option<String>,
     auto_accept: Option<bool>,
     expose_ui: Option<bool>,
+    keep_awake: Option<bool>,
+    audit_retention_days: Option<u32>,
+    start_on_login: Option<bool>,
+    open_ui_on_login: Option<bool>,
+    admin_port: Option<u16>,
+    mcp_port: Option<u16>,
     retry_interval_secs: Option<u64>,
     tunnel_mode: Option<TunnelMode>,
     public_url: Option<String>,
@@ -230,6 +242,30 @@ async fn api_put_config(
     }
     if let Some(v) = patch.expose_ui {
         cfg.expose_ui = v;
+    }
+    if let Some(v) = patch.keep_awake {
+        cfg.keep_awake = v;
+    }
+    if let Some(v) = patch.audit_retention_days {
+        cfg.audit_retention_days = v;
+    }
+    if let Some(v) = patch.admin_port {
+        if v >= 1024 {
+            cfg.admin_port = v;
+        }
+    }
+    if let Some(v) = patch.mcp_port {
+        if v >= 1024 {
+            cfg.mcp_port = v;
+        }
+    }
+    if let Some(v) = patch.start_on_login {
+        cfg.start_on_login = v;
+        apply_windows_autostart("DCP", "dcp.exe", "start", v);
+    }
+    if let Some(v) = patch.open_ui_on_login {
+        cfg.open_ui_on_login = v;
+        apply_windows_autostart("DCP-Web", "dcp-web.exe", "", v);
     }
     if let Some(v) = patch.retry_interval_secs {
         cfg.retry_interval_secs = v.max(5);
@@ -606,6 +642,120 @@ async fn api_audit_clear(
         )
             .into_response(),
     }
+}
+
+fn apply_windows_autostart(name: &str, exe_name: &str, args: &str, enable: bool) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if enable {
+            let exe = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join(exe_name)))
+                .unwrap_or_else(|| std::path::PathBuf::from(exe_name));
+            let val = if args.is_empty() {
+                format!("\"{}\"", exe.display())
+            } else {
+                format!("\"{}\" {args}", exe.display())
+            };
+            let _ = std::process::Command::new("reg")
+                .args([
+                    "add",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    name,
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &val,
+                    "/f",
+                ])
+                .creation_flags(0x0800_0000)
+                .status();
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    name,
+                    "/f",
+                ])
+                .creation_flags(0x0800_0000)
+                .status();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (name, exe_name, args, enable);
+    }
+}
+
+async fn api_backup_export(State(state): State<Arc<AppState>>) -> Response {
+    use base64::Engine;
+    let data_dir = state.config.read().await.data_dir.clone();
+    let config_raw = tokio::fs::read_to_string(&state.config_path)
+        .await
+        .unwrap_or_default();
+    let vault_path = data_dir.join("vault.enc");
+    let vault_b64 = tokio::fs::read(&vault_path)
+        .await
+        .ok()
+        .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
+
+    Json(json!({
+        "format": "dcp-backup-v1",
+        "exported_at": Utc::now().to_rfc3339(),
+        "config_toml": config_raw,
+        "vault_enc_b64": vault_b64,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct BackupRestoreBody {
+    config_toml: Option<String>,
+    vault_enc_b64: Option<String>,
+}
+
+async fn api_backup_restore(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<BackupRestoreBody>,
+) -> Response {
+    use base64::Engine;
+    let data_dir = state.config.read().await.data_dir.clone();
+    if let Some(cfg_str) = body.config_toml {
+        if let Err(e) = tokio::fs::write(&state.config_path, cfg_str).await {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    }
+    if let Some(b64) = body.vault_enc_b64 {
+        match base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+            Ok(bytes) => {
+                let _ = tokio::fs::create_dir_all(&data_dir).await;
+                if let Err(e) = tokio::fs::write(data_dir.join("vault.enc"), bytes).await {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "ok": false, "error": e.to_string() })),
+                    )
+                        .into_response();
+                }
+            }
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "error": format!("invalid base64: {e}") })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    state.emit("backup_restored");
+    Json(json!({ "ok": true, "message": "Backup restored. Restart DCP to apply." })).into_response()
 }
 
 async fn api_events(

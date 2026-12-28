@@ -46,6 +46,12 @@ pub struct DcpConfig {
     pub retry_interval_secs: u64,
     /// Opt-in stay-awake toggle to resist OS sleep while daemon is running.
     pub keep_awake: bool,
+    /// Auto-prune audit logs older than N days (0 = keep forever).
+    pub audit_retention_days: u32,
+    /// Start background `dcp.exe` daemon on Windows login.
+    pub start_on_login: bool,
+    /// Open `dcp-web.exe` dashboard window on Windows login.
+    pub open_ui_on_login: bool,
     /// Active built-in tool profile for `/dcp` and `/dcp/d/{slug}` (`coding`, `ops`, `db`, `desktop`, `full`).
     pub default_profile: String,
     /// Optional explicit blocklist of MCP tool names.
@@ -158,6 +164,9 @@ impl Default for DcpConfig {
             sensitive_mode: SensitiveMode::Idc,
             retry_interval_secs: DEFAULT_RETRY_SECS,
             keep_awake: false,
+            audit_retention_days: 0,
+            start_on_login: true,
+            open_ui_on_login: false,
             default_profile: "full".to_string(),
             blocked_tools: Vec::new(),
             data_dir,
