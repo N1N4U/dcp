@@ -863,6 +863,12 @@
                 {/if}
               </div>
             </div>
+            {#if updateInfo?.notes}
+              <div style="margin-top:12px">
+                <div class="audit-meta-label">Changelog</div>
+                <pre class="audit-pre" style="white-space:pre-wrap;line-height:1.5">{updateInfo.notes}</pre>
+              </div>
+            {/if}
             {#if updateInfo?.error}
               <div class="mono muted" style="margin-top:10px;color:var(--err)">{updateInfo.error}</div>
             {/if}
