@@ -14,11 +14,11 @@ AUTOSTART_FILE="${HOME}/.config/autostart/dcp-web.desktop"
 ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64|amd64)
-    DAEMON_ASSET="dcp-linux-musl-amd64.tar.gz"
+    DAEMON_ASSET="dcp-linux-amd64.tar.gz"
     APPIMAGE_ASSET="dcp-linux-amd64.AppImage"
     ;;
   aarch64|arm64)
-    DAEMON_ASSET="dcp-linux-musl-arm64.tar.gz"
+    DAEMON_ASSET="dcp-linux-arm64.tar.gz"
     APPIMAGE_ASSET="dcp-linux-arm64.AppImage"
     ;;
   *) echo "Unsupported architecture: $ARCH"; exit 1 ;;

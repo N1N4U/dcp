@@ -21,8 +21,8 @@ printf "${RESET}"
 # 1. Detect arch
 ARCH="$(uname -m)"
 case "$ARCH" in
-  x86_64|amd64) ASSET="dcp-linux-musl-amd64.tar.gz"; ARCH_LABEL="amd64" ;;
-  aarch64|arm64) ASSET="dcp-linux-musl-arm64.tar.gz"; ARCH_LABEL="arm64" ;;
+  x86_64|amd64) ASSET="dcp-linux-amd64.tar.gz"; ARCH_LABEL="amd64" ;;
+  aarch64|arm64) ASSET="dcp-linux-arm64.tar.gz"; ARCH_LABEL="arm64" ;;
   *) echo "Unsupported architecture: $ARCH"; exit 1 ;;
 esac
 

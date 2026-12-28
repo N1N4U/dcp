@@ -55,10 +55,15 @@ jobs:
         run: cargo build --release --target x86_64-pc-windows-msvc --bin dcp
       - name: Build Windows Tauri UI launcher (dcp-web.exe)
         run: cargo build --release --target x86_64-pc-windows-msvc --manifest-path desktop/Cargo.toml
-      - name: Build Windows Setup Wizard (Inno Setup)
+      - name: Build Windows Portable ZIP + Online Setup Wizard
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
+          New-Item -ItemType Directory -Force dist, stage-win | Out-Null
+          Copy-Item "target\x86_64-pc-windows-msvc\release\dcp.exe" stage-win\
+          Copy-Item "desktop\target\x86_64-pc-windows-msvc\release\dcp-web.exe" stage-win\
+          Copy-Item "desktop\icons\icon.ico" stage-win\
+          Copy-Item "README.md" stage-win\
+          Compress-Archive -Path stage-win\* -DestinationPath "dist\dcp-windows-amd64-portable.zip" -Force
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
             $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
             if (-not (Test-Path $isccPath)) {
@@ -70,7 +75,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dcp-windows-amd64
-          path: dist/dcp-windows-amd64-setup.exe
+          path: |
+            dist/dcp-windows-amd64-portable.zip
+            dist/dcp-windows-amd64-setup.exe
 
   build-linux-vps:
     needs: build-ui
@@ -109,12 +116,12 @@ jobs:
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/dcp" dist/dcp
           cp cli/dcp.sh dist/dcp.sh
-          tar -czf "dist/dcp-linux-musl-${{ matrix.arch }}.tar.gz" -C dist dcp dcp.sh
+          tar -czf "dist/dcp-linux-${{ matrix.arch }}.tar.gz" -C dist dcp dcp.sh
           rm -f dist/dcp dist/dcp.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: dcp-linux-musl-${{ matrix.arch }}
-          path: dist/dcp-linux-musl-${{ matrix.arch }}.tar.gz
+          name: dcp-linux-${{ matrix.arch }}
+          path: dist/dcp-linux-${{ matrix.arch }}.tar.gz
 
   build-macos:
     needs: build-ui
@@ -135,18 +142,18 @@ jobs:
         run: |
           cargo build --release --target aarch64-apple-darwin --bin dcp
           cargo build --release --target x86_64-apple-darwin --bin dcp
-          mkdir -p dist
+          mkdir -p dist/dmg-stage
           lipo -create \
             target/aarch64-apple-darwin/release/dcp \
             target/x86_64-apple-darwin/release/dcp \
-            -output dist/dcp
-          cp cli/dcp.sh dist/dcp.sh
-          tar -czf dist/dcp-macos-universal.tar.gz -C dist dcp dcp.sh
-          rm -f dist/dcp dist/dcp.sh
+            -output dist/dmg-stage/dcp
+          cp cli/dcp.sh dist/dmg-stage/dcp.sh
+          cp README.md dist/dmg-stage/README.md
+          hdiutil create -volname "DCP" -srcfolder dist/dmg-stage -ov -format UDZO dist/dcp-macos-universal.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: dcp-macos-universal
-          path: dist/dcp-macos-universal.tar.gz
+          path: dist/dcp-macos-universal.dmg
 
   release:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
@@ -207,9 +214,10 @@ jobs:
 
           candidates = {
               "windows-x86_64-setup": "dcp-windows-amd64-setup.exe",
-              "linux-x86_64-musl": "dcp-linux-musl-amd64.tar.gz",
-              "linux-aarch64-musl": "dcp-linux-musl-arm64.tar.gz",
-              "macos-universal": "dcp-macos-universal.tar.gz",
+              "windows-x86_64-portable": "dcp-windows-amd64-portable.zip",
+              "linux-x86_64": "dcp-linux-amd64.tar.gz",
+              "linux-aarch64": "dcp-linux-arm64.tar.gz",
+              "macos-universal": "dcp-macos-universal.dmg",
           }
           platforms = {k: entry(v) for k, v in candidates.items() if entry(v) is not None}
 
