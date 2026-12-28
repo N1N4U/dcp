@@ -5,14 +5,21 @@
 <h1 align="center">DCP</h1>
 
 <p align="center">
-  <strong>Device Control Protocol</strong> — connect Gemini, Claude, or ChatGPT to your PC or server from anywhere.
+  <strong>Device Control Protocol</strong> — lightweight always-on Rust MCP app to control any device.
+</p>
+
+<p align="center">
+  <a href="https://github.com/N1N4U/dcp/releases"><img src="https://img.shields.io/github/v/release/N1N4U/dcp?include_prereleases&style=flat-square&label=release" alt="Release" /></a>
+  <a href="https://github.com/N1N4U/dcp/actions"><img src="https://img.shields.io/github/actions/workflow/status/N1N4U/dcp/release.yml?style=flat-square&label=build" alt="Build" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" /></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/N1N4U/dcp/releases">Download</a> ·
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#vps--linux-setup">VPS / Linux</a> ·
   <a href="docs/ENDPOINTS.md">Endpoints</a> ·
-  <a href="#license">License</a>
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <!-- Drop a hero screenshot at docs/images/dashboard.png to show it here -->
@@ -20,23 +27,23 @@
 
 ---
 
-DCP runs quietly in the background on your Windows PC, Linux host, or VPS and gives AI assistants one secure link to read files, run commands, manage projects, and control your device.
+DCP runs quietly in the background and gives AI assistants like Gemini, Claude, and ChatGPT one secure link to read files, run commands, manage projects, and control your device from anywhere.
 
 ## What it does
 
 - **One link for your AI** — connect `https://your-domain/dcp` once to Gemini Web, Gemini CLI, Claude, or ChatGPT.
-- **Tiny footprint** — the background daemon (`dcp-core`) stays around **2–3 MB RAM**. The desktop window (`dcp`) only uses memory while it is open.
-- **Always stays online** — works locally, over `ngrok`, `trycloudflare`, or a permanent Cloudflare Tunnel domain. Reconnects automatically every 5 seconds after sleep or network drops.
-- **Built-in privacy & safety** — API keys start with `dcp-`, are hashed with Argon2id, and live inside an encrypted `vault.enc`. `strict` mode hides sensitive files like `.env` and SSH keys; switch to `idc` only when you want full raw access.
-- **Fast on every turn** — exposes **14–18 compact tools** instead of bloating your AI with 70+ declarations, and automatically hides tools your machine does not have (no GUI tools on a headless VPS, no Docker tools if Docker is not installed).
-- **Auto-updates** — checks GitHub Releases on startup and every 5 minutes in the dashboard, while keeping your tunnel settings intact.
+- **Tiny & quiet** — runs in the background; the dashboard only uses memory while it is open.
+- **Always stays online** — reconnects automatically after sleep or network drops.
+- **Built-in privacy & safety** — encrypted `dcp-` API keys on disk. `strict` mode hides sensitive files like `.env` and SSH keys; switch to `idc` only when you want full access.
+- **Fast on every turn** — exposes a small set of compact tools instead of 70+ declarations, and automatically hides tools your machine does not have.
+- **Auto-updates** — checks GitHub Releases automatically while keeping your settings intact.
 
 ---
 
 ## Quick Start
 
 ### 1. Install
-Download the latest Windows installer (`dcp-windows-amd64-setup.exe`) from [Releases](https://github.com/N1N4U/dcp/releases) and run the wizard. You can pick your ports and connection mode (`Local`, `ngrok`, `trycloudflare`, or `Cloudflared`) during setup.
+Download the latest Windows installer (`dcp-windows-amd64-setup.exe`) from [Releases](https://github.com/N1N4U/dcp/releases) and run the wizard. Pick your ports and connection mode during setup.
 
 ### 2. Create a key
 Open **DCP**, go to **Keys**, and generate a `dcp-` API key. Save it — only its hash is stored on disk.
@@ -50,6 +57,54 @@ Click **Copy URL** on the dashboard and pick your client:
 
 ---
 
+## Connection Modes
+
+| Mode | URL | Account Needed |
+|---|---|---|
+| `local` | `http://127.0.0.1:55555/dcp` | No |
+| `ngrok` | `https://<domain>.ngrok-free.app/dcp` | Yes (token saved in `vault.enc`) |
+| `cloudflare-quick` | `https://<random>.trycloudflare.com/dcp` | No |
+| `cloudflare-named` | `https://your-domain.example/dcp` | Yes (free tier, token saved in `vault.enc`) |
+
+Switch modes, stop/start, or restart tunnels anytime from the dashboard on port `5555`.
+
+---
+
+## VPS / Linux Setup
+
+```sh
+# 1. Initialize
+dcp-core init --admin-port 5555 --mcp-port 55555 --tunnel local
+
+# 2. Create an API key
+dcp-core key create --label gemini --scope "*" --ttl never
+
+# 3. Optional: add a hard-jailed repo route
+dcp-core route add myapp /path/to/myapp
+
+# 4. Start
+dcp-core start
+```
+
+Other CLI commands:
+
+```sh
+dcp-core status
+dcp-core key list
+dcp-core key revoke <ID>
+dcp-core route list
+dcp-core route remove <SLUG>
+dcp-core update [--auto-install]
+```
+
+**Run as a service:**
+- Debian / Ubuntu (`systemd`) — [deploy/dcp.service](deploy/dcp.service)
+- Alpine (`OpenRC`) — [deploy/dcp.openrc](deploy/dcp.openrc)
+- Windows (Inno Setup) — [deploy/dcp-setup.iss](deploy/dcp-setup.iss)
+- Windows (PowerShell helper) — [deploy/install-windows.ps1](deploy/install-windows.ps1)
+
+---
+
 ## Privacy
 
 There are no accounts and no telemetry. Everything stays on your machine except the tunnel you choose and update checks against GitHub Releases.
@@ -59,6 +114,17 @@ There are no accounts and no telemetry. Everything stays on your machine except 
 | Update checks | GitHub Releases (`latest.json`) |
 | MCP traffic | Only through the tunnel you enable (`local` stays on your PC) |
 | Secrets & keys | Never leave disk; stored encrypted in `vault.enc` |
+
+---
+
+## Roadmap
+
+- [x] Windows desktop app + auto-updating setup wizard
+- [x] Linux / VPS daemon (`systemd` & `OpenRC`)
+- [x] 18 flat-schema tools with OS/CLI auto-detection
+- [ ] macOS build
+- [ ] Android / Termux support
+- [ ] Code-signed installers
 
 ---
 
@@ -105,54 +171,6 @@ See [docs/ENDPOINTS.md](docs/ENDPOINTS.md) for the complete HTTP, OAuth, and Adm
 </details>
 
 <details>
-<summary><strong>Connection Modes (Local, ngrok, trycloudflare, Cloudflared)</strong></summary>
-
-<br />
-
-| Mode | URL | Account Needed |
-|---|---|---|
-| `local` | `http://127.0.0.1:55555/dcp` | No |
-| `ngrok` | `https://<domain>.ngrok-free.app/dcp` | Yes (token saved in `vault.enc`) |
-| `cloudflare-quick` | `https://<random>.trycloudflare.com/dcp` | No |
-| `cloudflare-named` | `https://your-domain.example/dcp` | Yes (free tier, token saved in `vault.enc`) |
-
-Switch modes, stop/start, or restart tunnels anytime from the dashboard on port `5555`.
-
-</details>
-
-<details>
-<summary><strong>CLI Reference</strong></summary>
-
-<br />
-
-```sh
-dcp-core init [--admin-port 5555] [--mcp-port 55555] [--tunnel MODE] [--expose-ui]
-dcp-core start
-dcp-core status
-dcp-core key create [--label NAME] [--scope "*|d/slug"] [--ttl "10m|24h|30d|never"]
-dcp-core key list
-dcp-core key revoke <ID>
-dcp-core route add <SLUG> <PATH> [--read-only] [--idc]
-dcp-core route remove <SLUG>
-dcp-core route list
-dcp-core update [--auto-install]
-```
-
-</details>
-
-<details>
-<summary><strong>Linux / VPS Deployment</strong></summary>
-
-<br />
-
-- **Debian / Ubuntu (`systemd`)** — [deploy/dcp.service](deploy/dcp.service)
-- **Alpine (`OpenRC`)** — [deploy/dcp.openrc](deploy/dcp.openrc)
-- **Windows (Inno Setup)** — [deploy/dcp-setup.iss](deploy/dcp-setup.iss)
-- **Windows (PowerShell helper)** — [deploy/install-windows.ps1](deploy/install-windows.ps1)
-
-</details>
-
-<details>
 <summary><strong>Architecture & Build From Source</strong></summary>
 
 <br />
@@ -185,6 +203,11 @@ cargo build --release --manifest-path desktop/Cargo.toml
 
 ---
 
+## Contributing & Security
+
+- Found a bug or want to contribute? Read [CONTRIBUTING.md](CONTRIBUTING.md).
+- Found a security issue? Please report it privately — see [SECURITY.md](SECURITY.md).
+
 ## License
 
-MIT — see [LICENSE](LICENSE).
+GPL-3.0 — see [LICENSE](LICENSE).
