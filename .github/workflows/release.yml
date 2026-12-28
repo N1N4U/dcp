@@ -1,4 +1,4 @@
-name: Build & Release (AMD64)
+name: Build & Release (Multi-Platform)
 
 on:
   push:
@@ -49,11 +49,11 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
-      - name: Build Windows AMD64 daemon binary (dcp.exe)
+      - name: Build Windows daemon (dcp.exe)
         env:
           DCP_BUILD_SHA: ${{ github.sha }}
         run: cargo build --release --target x86_64-pc-windows-msvc --bin dcp
-      - name: Build Windows AMD64 Tauri UI launcher (dcp-web.exe)
+      - name: Build Windows Tauri UI launcher (dcp-web.exe)
         run: cargo build --release --target x86_64-pc-windows-msvc --manifest-path desktop/Cargo.toml
       - name: Build Windows Setup Wizard (Inno Setup)
         shell: pwsh
@@ -72,15 +72,84 @@ jobs:
           name: dcp-windows-amd64
           path: dist/dcp-windows-amd64-setup.exe
 
-  # TESTING PHASE: Linux glibc (.deb/.tar.gz), Alpine musl, and portable ZIP disabled for speed.
-  # Re-enable before cutting versioned releases (v*).
+  build-linux-vps:
+    needs: build-ui
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+            apt_pkg: musl-tools
+            linker: ""
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+            apt_pkg: gcc-aarch64-linux-gnu
+            linker: aarch64-linux-gnu-gcc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - name: Install cross-compiler
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt_pkg }} musl-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build static Linux musl daemon (${{ matrix.arch }})
+        env:
+          DCP_BUILD_SHA: ${{ github.sha }}
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.linker }}
+        run: cargo build --release --target ${{ matrix.target }} --bin dcp
+      - name: Package tarball
+        run: |
+          mkdir -p dist
+          tar -czf "dist/dcp-linux-musl-${{ matrix.arch }}.tar.gz" -C "target/${{ matrix.target }}/release" dcp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dcp-linux-musl-${{ matrix.arch }}
+          path: dist/dcp-linux-musl-${{ matrix.arch }}.tar.gz
+
+  build-macos:
+    needs: build-ui
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: amd64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build macOS daemon (${{ matrix.arch }})
+        env:
+          DCP_BUILD_SHA: ${{ github.sha }}
+        run: cargo build --release --target ${{ matrix.target }} --bin dcp
+      - name: Package tarball
+        run: |
+          mkdir -p dist
+          tar -czf "dist/dcp-macos-${{ matrix.arch }}.tar.gz" -C "target/${{ matrix.target }}/release" dcp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dcp-macos-${{ matrix.arch }}
+          path: dist/dcp-macos-${{ matrix.arch }}.tar.gz
 
   release:
-    # DEV PHASE: publish a rolling `dev` release on every push to `main`.
-    # When dev phase is complete, switch back to versioned tags:
-    #   if: startsWith(github.ref, 'refs/tags/v')
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [build-windows]
+    needs: [build-windows, build-linux-vps, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -129,18 +198,27 @@ jobs:
               notes = nf.read().strip()
 
           def entry(filename):
+              if not os.path.exists(filename):
+                  return None
               with open(filename, "rb") as f:
                   digest = hashlib.sha256(f.read()).hexdigest()
               return {"url": f"{base}/{filename}", "sha256": digest}
+
+          candidates = {
+              "windows-x86_64-setup": "dcp-windows-amd64-setup.exe",
+              "linux-x86_64-musl": "dcp-linux-musl-amd64.tar.gz",
+              "linux-aarch64-musl": "dcp-linux-musl-arm64.tar.gz",
+              "macos-aarch64": "dcp-macos-arm64.tar.gz",
+              "macos-x86_64": "dcp-macos-amd64.tar.gz",
+          }
+          platforms = {k: entry(v) for k, v in candidates.items() if entry(v) is not None}
 
           manifest = {
               "version": version,
               "tag": tag,
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "notes": notes,
-              "platforms": {
-                  "windows-x86_64-setup": entry("dcp-windows-amd64-setup.exe"),
-              },
+              "platforms": platforms,
           }
           with open("latest.json", "w") as f:
               json.dump(manifest, f, indent=2)
@@ -152,6 +230,6 @@ jobs:
           body_path: release_notes.md
           make_latest: "true"
           files: |
-            dcp-windows-amd64-setup.exe
+            dcp-*
             latest.json
             SHA256SUMS.txt
