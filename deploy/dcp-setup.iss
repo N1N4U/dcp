@@ -134,3 +134,33 @@ begin
   end;
   Result := Pos(';' + Param + ';', ';' + OrigPath + ';') = 0;
 end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
+  RemoveData: Boolean;
+  RemoveCf: Boolean;
+  RemoveNgrok: Boolean;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    Exec(ExpandConstant('{cmd}'), '/C taskkill /F /IM dcp-web.exe /IM dcp.exe /IM cloudflared.exe /IM ngrok.exe >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if not UninstallSilent then
+    begin
+      RemoveData := MsgBox('Also delete all DCP data (config.toml, encrypted vault.enc, API keys, and audit logs)?' + #13#10 + 'Click No to keep your data for future reinstalls.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+      if RemoveData then
+      begin
+        DelTree(ExpandConstant('{userappdata}\dcp'), True, True, True);
+        DelTree(ExpandConstant('{localappdata}\dcp'), True, True, True);
+      end;
+
+      RemoveCf := MsgBox('Also uninstall cloudflared (used by Cloudflared & trycloudflare)?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+      if RemoveCf then
+        Exec(ExpandConstant('{cmd}'), '/C winget uninstall --id Cloudflare.cloudflared --silent >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+      RemoveNgrok := MsgBox('Also uninstall ngrok?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+      if RemoveNgrok then
+        Exec(ExpandConstant('{cmd}'), '/C winget uninstall --id Ngrok.Ngrok --silent >nul 2>&1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    end;
+  end;
+end;
