@@ -134,6 +134,32 @@ jobs:
           name: dcp-linux-${{ matrix.arch }}
           path: dist/dcp-linux-${{ matrix.arch }}.tar.gz
 
+  build-linux-desktop:
+    needs: build-ui
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Linux AppImage (amd64)
+        run: |
+          cargo install tauri-cli --locked || true
+          cd desktop && cargo tauri build --bundles appimage
+          mkdir -p ../dist
+          cp target/release/bundle/appimage/*.AppImage ../dist/dcp-linux-amd64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dcp-linux-appimage-amd64
+          path: dist/dcp-linux-amd64.AppImage
+
   build-macos:
     needs: build-ui
     runs-on: macos-latest
@@ -168,7 +194,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [build-windows-portable, build-windows-setup, build-linux-vps, build-macos]
+    needs: [build-windows-portable, build-windows-setup, build-linux-vps, build-linux-desktop, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -228,6 +254,7 @@ jobs:
               "windows-x86_64-portable": "dcp-windows-amd64-portable.zip",
               "linux-x86_64": "dcp-linux-amd64.tar.gz",
               "linux-aarch64": "dcp-linux-arm64.tar.gz",
+              "linux-x86_64-appimage": "dcp-linux-amd64.AppImage",
               "macos-universal": "dcp-macos-universal.dmg",
           }
           platforms = {k: entry(v) for k, v in candidates.items() if entry(v) is not None}

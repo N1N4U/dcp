@@ -37,8 +37,23 @@ case "${1:-status}" in
       tail -n 50 "${HOME}/.local/share/dcp/audit.jsonl" 2>/dev/null || echo "No logs found."
     fi
     ;;
+  uninstall)
+    echo "Stopping and removing DCP..."
+    if command -v systemctl >/dev/null 2>&1 && [ -f /etc/systemd/system/dcp.service ]; then
+      sudo systemctl disable --now dcp 2>/dev/null || true
+      sudo rm -f /etc/systemd/system/dcp.service
+      sudo systemctl daemon-reload
+    elif command -v rc-service >/dev/null 2>&1 && [ -f /etc/init.d/dcp ]; then
+      sudo rc-service dcp stop 2>/dev/null || true
+      sudo rc-update del dcp default 2>/dev/null || true
+      sudo rm -f /etc/init.d/dcp
+    fi
+    sudo rm -f /usr/local/bin/dcp /usr/local/bin/dcp.sh
+    rm -rf "${HOME}/.local/share/dcp" "${HOME}/.local/share/applications/dcp.desktop" "${HOME}/.config/autostart/dcp-web.desktop"
+    echo "✓ DCP removed. (Config/vault kept in ~/.config/dcp and ~/.local/share/dcp unless removed.)"
+    ;;
   *)
-    echo "Usage: dcp.sh {start|stop|restart|status|init|key|route|auth|update|logs}"
+    echo "Usage: dcp.sh {start|stop|restart|status|init|key|route|auth|update|logs|uninstall}"
     exit 1
     ;;
 esac

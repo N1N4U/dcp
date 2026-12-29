@@ -474,6 +474,13 @@ async fn api_tunnel_configure(
     if let Some(tok) = body.cloudflare_tunnel_token {
         let trimmed = tok.trim();
         if !trimmed.is_empty() {
+            if trimmed.len() < 40 || trimmed.contains(char::is_whitespace) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "error": "Invalid Cloudflare tunnel token (too short or contains spaces)." })),
+                )
+                    .into_response();
+            }
             secrets.cloudflare_tunnel_token = Some(trimmed.to_string());
             dirty = true;
         }
@@ -481,6 +488,13 @@ async fn api_tunnel_configure(
     if let Some(tok) = body.ngrok_authtoken {
         let trimmed = tok.trim();
         if !trimmed.is_empty() {
+            if trimmed.len() < 20 || trimmed.contains(char::is_whitespace) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "error": "Invalid ngrok authtoken (too short or contains spaces)." })),
+                )
+                    .into_response();
+            }
             secrets.ngrok_authtoken = Some(trimmed.to_string());
             dirty = true;
         }
@@ -668,7 +682,23 @@ async fn api_app_uninstall() -> Response {
         )
             .into_response();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let script = "systemctl disable --now dcp 2>/dev/null || true; rm -f /etc/systemd/system/dcp.service /usr/local/bin/dcp /usr/local/bin/dcp.sh; rm -rf \"$HOME/.local/share/dcp\" \"$HOME/.local/share/applications/dcp.desktop\" \"$HOME/.config/autostart/dcp-web.desktop\"";
+        let launched = std::process::Command::new("pkexec")
+            .args(["sh", "-c", script])
+            .spawn()
+            .is_ok();
+        if launched {
+            return Json(json!({ "ok": true, "launched": true })).into_response();
+        }
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Run `dcp.sh uninstall` (or `sudo rm -f /usr/local/bin/dcp`) in terminal." })),
+        )
+            .into_response();
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         (
             StatusCode::NOT_IMPLEMENTED,
