@@ -602,19 +602,33 @@ async fn api_update_download(State(state): State<Arc<AppState>>) -> Response {
                         app_dir.replace('\'', "''"),
                     );
                     let _ = std::fs::write(&ps_path, script);
-                    let ok = std::process::Command::new("powershell")
-                        .args([
-                            "-NoProfile",
-                            "-ExecutionPolicy",
-                            "Bypass",
-                            "-WindowStyle",
-                            "Hidden",
-                            "-File",
-                            &ps_path.display().to_string(),
-                        ])
-                        .creation_flags(0x0000_0008 | 0x0800_0000)
-                        .spawn()
-                        .is_ok();
+                    let ps_file = ps_path.display().to_string();
+                    let needs_admin = app_dir.to_lowercase().contains("program files");
+                    let ok = if needs_admin {
+                        let elevate_cmd = format!(
+                            "Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}'",
+                            ps_file.replace('\'', "''")
+                        );
+                        std::process::Command::new("powershell")
+                            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &elevate_cmd])
+                            .creation_flags(0x0000_0008 | 0x0800_0000)
+                            .spawn()
+                            .is_ok()
+                    } else {
+                        std::process::Command::new("powershell")
+                            .args([
+                                "-NoProfile",
+                                "-ExecutionPolicy",
+                                "Bypass",
+                                "-WindowStyle",
+                                "Hidden",
+                                "-File",
+                                &ps_file,
+                            ])
+                            .creation_flags(0x0000_0008 | 0x0800_0000)
+                            .spawn()
+                            .is_ok()
+                    };
                     if ok {
                         tokio::spawn(async {
                             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
