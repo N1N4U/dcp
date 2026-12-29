@@ -574,17 +574,40 @@ async fn api_update_download(State(state): State<Arc<AppState>>) -> Response {
                         .ok()
                         .and_then(|p| p.parent().map(|d| d.display().to_string()))
                         .unwrap_or_else(|| ".".to_string());
+                    let ps_path = std::env::temp_dir().join("dcp-update.ps1");
                     let script = format!(
-                        "Start-Sleep -Milliseconds 800; taskkill /F /IM dcp-web.exe /IM dcp.exe /IM cloudflared.exe /IM ngrok.exe 2>$null; Start-Sleep -Milliseconds 400; Expand-Archive -Path '{}' -DestinationPath '{}' -Force; Start-Process (Join-Path '{}' 'dcp-web.exe')",
-                        dest.display(),
-                        app_dir,
-                        app_dir
+                        "Start-Sleep -Milliseconds 1000\n\
+                         taskkill /F /IM dcp-web.exe /IM dcp.exe /IM cloudflared.exe /IM ngrok.exe 2>$null | Out-Null\n\
+                         Start-Sleep -Milliseconds 600\n\
+                         Expand-Archive -Path '{}' -DestinationPath '{}' -Force\n\
+                         Remove-Item -Path '{}' -Force -ErrorAction SilentlyContinue\n\
+                         Start-Process -FilePath (Join-Path '{}' 'dcp-web.exe')\n",
+                        dest.display().to_string().replace('\'', "''"),
+                        app_dir.replace('\'', "''"),
+                        dest.display().to_string().replace('\'', "''"),
+                        app_dir.replace('\'', "''"),
                     );
-                    std::process::Command::new("powershell")
-                        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
-                        .creation_flags(0x0000_0008 | 0x0800_0000) // DETACHED_PROCESS | CREATE_NO_WINDOW
+                    let _ = std::fs::write(&ps_path, script);
+                    let ok = std::process::Command::new("powershell")
+                        .args([
+                            "-NoProfile",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-WindowStyle",
+                            "Hidden",
+                            "-File",
+                            &ps_path.display().to_string(),
+                        ])
+                        .creation_flags(0x0000_0008 | 0x0800_0000)
                         .spawn()
-                        .is_ok()
+                        .is_ok();
+                    if ok {
+                        tokio::spawn(async {
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                            std::process::exit(0);
+                        });
+                    }
+                    ok
                 } else if ext == "exe" {
                     std::process::Command::new(&dest)
                         .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])

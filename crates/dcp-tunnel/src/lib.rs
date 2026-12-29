@@ -95,10 +95,41 @@ pub async fn install_dependency(name: &str) -> anyhow::Result<String> {
             let err = String::from_utf8_lossy(&out.stderr);
             Err(anyhow::anyhow!("winget install failed: {err}"))
         }
+    } else if cfg!(target_os = "linux") {
+        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+        let script = match name {
+            "cloudflared" => format!(
+                "set -e; DEST=/usr/local/bin/cloudflared; [ -w /usr/local/bin ] || DEST=\"$HOME/.local/bin/cloudflared\"; mkdir -p \"$(dirname \"$DEST\")\"; curl -fsSL \"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{arch}\" -o \"$DEST\" && chmod +x \"$DEST\""
+            ),
+            "ngrok" => format!(
+                "set -e; DEST=/usr/local/bin/ngrok; [ -w /usr/local/bin ] || DEST=\"$HOME/.local/bin/ngrok\"; mkdir -p \"$(dirname \"$DEST\")\"; TMP=$(mktemp -d); curl -fsSL \"https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-{arch}.tgz\" -o \"$TMP/n.tgz\" && tar -xzf \"$TMP/n.tgz\" -C \"$TMP\" && mv \"$TMP/ngrok\" \"$DEST\" && chmod +x \"$DEST\" && rm -rf \"$TMP\""
+            ),
+            _ => return Err(anyhow::anyhow!("unsupported dependency: {name}")),
+        };
+        let out = AsyncCommand::new("sh").args(["-c", &script]).output().await?;
+        if out.status.success() {
+            Ok(format!("Installed {name} for linux-{arch}."))
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(anyhow::anyhow!("Linux install failed: {err}"))
+        }
+    } else if cfg!(target_os = "macos") {
+        let formula = match name {
+            "cloudflared" => "cloudflared",
+            "ngrok" => "ngrok/ngrok/ngrok",
+            _ => return Err(anyhow::anyhow!("unsupported dependency: {name}")),
+        };
+        let out = AsyncCommand::new("brew").args(["install", formula]).output().await?;
+        if out.status.success() {
+            Ok(format!("Installed {name} via Homebrew."))
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(anyhow::anyhow!("brew install failed: {err}"))
+        }
     } else {
         let hint = check_dependency(name).install_hint;
         Err(anyhow::anyhow!(
-            "Auto-install currently uses winget on Windows. On {}: {hint}",
+            "Auto-install unsupported on {}. {hint}",
             std::env::consts::OS
         ))
     }
