@@ -615,12 +615,16 @@ async fn api_update_download(State(state): State<Arc<AppState>>) -> Response {
                             .spawn()
                             .is_ok()
                     } else {
-                        let cmdline = format!(
-                            "start \"\" /B powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"",
-                            ps_file
-                        );
-                        std::process::Command::new("cmd")
-                            .args(["/C", &cmdline])
+                        std::process::Command::new("powershell")
+                            .args([
+                                "-NoProfile",
+                                "-ExecutionPolicy",
+                                "Bypass",
+                                "-WindowStyle",
+                                "Hidden",
+                                "-File",
+                                &ps_file,
+                            ])
                             .creation_flags(0x0800_0000)
                             .spawn()
                             .is_ok()
@@ -675,17 +679,11 @@ async fn api_restart_tunnel(State(state): State<Arc<AppState>>) -> impl IntoResp
 async fn api_app_uninstall() -> Response {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         let unins = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("unins000.exe")));
         if let Some(path) = unins.filter(|p| p.exists()) {
-            let cmdline = format!("start \"\" \"{}\"", path.display());
-            let launched = std::process::Command::new("cmd")
-                .args(["/C", &cmdline])
-                .creation_flags(0x0800_0000)
-                .spawn()
-                .is_ok();
+            let launched = std::process::Command::new(&path).spawn().is_ok();
             return Json(json!({ "ok": launched, "launched": launched })).into_response();
         }
         return (
