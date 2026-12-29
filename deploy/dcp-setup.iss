@@ -50,14 +50,13 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "powershell"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$z = Join-Path $env:TEMP 'dcp-portable.zip'; Invoke-WebRequest -Uri 'https://github.com/N1N4U/dcp/releases/latest/download/dcp-windows-amd64-portable.zip' -OutFile $z -UseBasicParsing; Expand-Archive -Path $z -DestinationPath '{app}' -Force; Remove-Item $z -Force"""; Flags: runhidden waituntilterminated
-Filename: "{app}\{#AppExeName}"; Parameters: "init --admin-port {code:GetAdminPort} --mcp-port {code:GetMcpPort} --tunnel {code:GetTunnelMode}"; Flags: runhidden waituntilterminated; Check: ConfigMissing
+Filename: "{app}\{#AppExeName}"; Parameters: "init --admin-port {code:GetAdminPort} --mcp-port {code:GetMcpPort} --tunnel local"; Flags: runhidden waituntilterminated; Check: ConfigMissing
 Filename: "{app}\dcp-web.exe"; Description: "Open DCP"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\dcp-web.exe"; Flags: nowait; Check: WizardSilent
 
 [Code]
 var
   ConfigPage: TInputQueryWizardPage;
-  TunnelPage: TInputOptionWizardPage;
 
 procedure InitializeWizard;
 begin
@@ -65,26 +64,12 @@ begin
     wpSelectTasks,
     'Network Ports',
     'Choose the local ports DCP will listen on.',
-    'The Admin UI runs locally on port 5555. Your tunnel (Cloudflare or ngrok) points to the MCP port.'
+    'You can configure your tunnel (Cloudflare, ngrok, etc.) anytime inside the DCP app.'
   );
   ConfigPage.Add('Admin UI Port:', False);
   ConfigPage.Add('MCP + Auth Port:', False);
   ConfigPage.Values[0] := '5555';
   ConfigPage.Values[1] := '55555';
-
-  TunnelPage := CreateInputOptionPage(
-    ConfigPage.ID,
-    'Tunnel Mode',
-    'Select how AI clients will connect to DCP.',
-    'You can switch modes or add tokens anytime later in the web dashboard.',
-    True,
-    False
-  );
-  TunnelPage.Add('Local / LAN only (no tunnel)');
-  TunnelPage.Add('ngrok (optional static domain)');
-  TunnelPage.Add('trycloudflare (Cloudflare Quick Tunnel — temp URL)');
-  TunnelPage.Add('Cloudflared (permanent custom domain)');
-  TunnelPage.SelectedValueIndex := 0;
 end;
 
 function GetAdminPort(Param: String): String;
@@ -95,17 +80,6 @@ end;
 function GetMcpPort(Param: String): String;
 begin
   Result := ConfigPage.Values[1];
-end;
-
-function GetTunnelMode(Param: String): String;
-begin
-  case TunnelPage.SelectedValueIndex of
-    1: Result := 'ngrok';
-    2: Result := 'cloudflare-quick';
-    3: Result := 'cloudflare-named';
-  else
-    Result := 'local';
-  end;
 end;
 
 function ConfigMissing(): Boolean;
