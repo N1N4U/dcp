@@ -151,8 +151,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build Linux AppImage (amd64)
         run: |
-          cargo install tauri-cli --locked || true
-          cd desktop && cargo tauri build --bundles appimage
+          if ! command -v cargo-tauri >/dev/null 2>&1; then
+            cargo install tauri-cli --locked
+          fi
+          cd desktop && cargo tauri build --bundles appimage --config '{"build":{"beforeBuildCommand":""}}'
           mkdir -p ../dist
           cp target/release/bundle/appimage/*.AppImage ../dist/dcp-linux-amd64.AppImage
       - uses: actions/upload-artifact@v4

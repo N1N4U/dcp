@@ -617,7 +617,7 @@ async fn api_update_download(State(state): State<Arc<AppState>>) -> Response {
                         .is_ok();
                     if ok {
                         tokio::spawn(async {
-                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                             std::process::exit(0);
                         });
                     }
