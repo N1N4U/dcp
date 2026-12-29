@@ -680,8 +680,10 @@ async fn api_app_uninstall() -> Response {
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("unins000.exe")));
         if let Some(path) = unins.filter(|p| p.exists()) {
-            let launched = std::process::Command::new(&path)
-                .creation_flags(0x0000_0008) // DETACHED_PROCESS
+            let cmdline = format!("start \"\" \"{}\"", path.display());
+            let launched = std::process::Command::new("cmd")
+                .args(["/C", &cmdline])
+                .creation_flags(0x0800_0000)
                 .spawn()
                 .is_ok();
             return Json(json!({ "ok": launched, "launched": launched })).into_response();
