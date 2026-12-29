@@ -611,21 +611,17 @@ async fn api_update_download(State(state): State<Arc<AppState>>) -> Response {
                         );
                         std::process::Command::new("powershell")
                             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &elevate_cmd])
-                            .creation_flags(0x0000_0008 | 0x0800_0000)
+                            .creation_flags(0x0800_0000)
                             .spawn()
                             .is_ok()
                     } else {
-                        std::process::Command::new("powershell")
-                            .args([
-                                "-NoProfile",
-                                "-ExecutionPolicy",
-                                "Bypass",
-                                "-WindowStyle",
-                                "Hidden",
-                                "-File",
-                                &ps_file,
-                            ])
-                            .creation_flags(0x0000_0008 | 0x0800_0000)
+                        let cmdline = format!(
+                            "start \"\" /B powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\"",
+                            ps_file
+                        );
+                        std::process::Command::new("cmd")
+                            .args(["/C", &cmdline])
+                            .creation_flags(0x0800_0000)
                             .spawn()
                             .is_ok()
                     };
