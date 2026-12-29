@@ -683,6 +683,7 @@ async fn api_app_uninstall() -> Response {
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("unins000.exe")));
         if let Some(path) = unins.filter(|p| p.exists()) {
+            // Spawn Inno Setup uninstaller directly (no cmd /C start quoting).
             let launched = std::process::Command::new(&path).spawn().is_ok();
             return Json(json!({ "ok": launched, "launched": launched })).into_response();
         }
