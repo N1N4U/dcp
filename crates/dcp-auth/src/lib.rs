@@ -146,6 +146,15 @@ impl AuthStore {
         })
     }
 
+    async fn reload_from_disk(&self) {
+        if let Ok(blob) = tokio::fs::read(&self.vault_path).await {
+            if let Ok(fresh) = decrypt_vault(&self.master_key, &blob) {
+                let mut data = self.state.write().await;
+                *data = fresh;
+            }
+        }
+    }
+
     async fn persist_locked(&self, data: &VaultData) -> Result<()> {
         let encrypted = encrypt_vault(&self.master_key, data)?;
         let tmp = self.vault_path.with_extension("enc.tmp");
@@ -168,6 +177,8 @@ impl AuthStore {
         let prefix = raw_key.chars().take(12).collect::<String>();
         let hash = hash_secret(&raw_key)?;
         let now = Utc::now();
+        // Refresh from disk so CLI changes (`dcp api create/remove`) apply immediately without restart.
+        self.reload_from_disk().await;
         let record = ApiKeyRecord {
             id: Uuid::new_v4().to_string(),
             label,
@@ -209,6 +220,8 @@ impl AuthStore {
             return None;
         }
         let now = Utc::now();
+        // Refresh from disk so CLI changes (`dcp api create/remove`) apply immediately without restart.
+        self.reload_from_disk().await;
 
         // 1. Check persisted OAuth access tokens (SHA-256 constant-time match).
         let sha = sha256_hex(trimmed);
@@ -316,6 +329,8 @@ impl AuthStore {
         code_verifier: Option<&str>,
     ) -> Result<(String, String, String)> {
         let now = Utc::now();
+        // Refresh from disk so CLI changes (`dcp api create/remove`) apply immediately without restart.
+        self.reload_from_disk().await;
         let mut data = self.state.write().await;
         let entry = data
             .auth_codes
@@ -367,6 +382,8 @@ impl AuthStore {
         refresh_token: &str,
     ) -> Result<(String, String, String)> {
         let now = Utc::now();
+        // Refresh from disk so CLI changes (`dcp api create/remove`) apply immediately without restart.
+        self.reload_from_disk().await;
         let token_key = sha256_hex(refresh_token);
         let mut data = self.state.write().await;
         let entry = data
