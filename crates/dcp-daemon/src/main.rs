@@ -31,6 +31,10 @@ struct Cli {
 enum Commands {
     /// Start the DCP daemon (MCP + Auth on mcp_port, Admin UI on admin_port)
     Start,
+    /// Stop the DCP service and disable auto-start on boot
+    Stop,
+    /// Restart the DCP service
+    Restart,
     /// Initialize config.toml and check tunnel dependencies
     Init {
         #[arg(long, default_value_t = DEFAULT_ADMIN_PORT)]
@@ -322,7 +326,7 @@ async fn main() -> Result<()> {
                 }
                 Some(TunnelCmd::Config { name }) => match name.to_lowercase().as_str() {
                     "c" | "cf" | "cloudflared" | "cloudflare-named" => {
-                        print!("Public domain (e.g. https://pc.example.com): ");
+                        print!("Public domain (e.g. https://hi.example.com): ");
                         io::stdout().flush()?;
                         let mut domain = String::new();
                         io::stdin().read_line(&mut domain)?;
@@ -581,6 +585,45 @@ async fn main() -> Result<()> {
             } else {
                 println!("No release artifact found for {}", check.platform_key);
             }
+        }
+        Commands::Stop => {
+            #[cfg(target_os = "linux")]
+            {
+                let ok = std::process::Command::new("systemctl")
+                    .args(["disable", "--now", "dcp"])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if !ok {
+                    let _ = std::process::Command::new("rc-service")
+                        .args(["dcp", "stop"])
+                        .status();
+                    let _ = std::process::Command::new("rc-update")
+                        .args(["del", "dcp", "default"])
+                        .status();
+                }
+                println!("DCP stopped (will stay stopped across reboot).");
+            }
+            #[cfg(not(target_os = "linux"))]
+            println!("Stop DCP from the system tray or Task Manager.");
+        }
+        Commands::Restart => {
+            #[cfg(target_os = "linux")]
+            {
+                let ok = std::process::Command::new("systemctl")
+                    .args(["restart", "dcp"])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if !ok {
+                    let _ = std::process::Command::new("rc-service")
+                        .args(["dcp", "restart"])
+                        .status();
+                }
+                println!("DCP restarted.");
+            }
+            #[cfg(not(target_os = "linux"))]
+            println!("Restart DCP from the system tray or dashboard.");
         }
         Commands::Start => {
             let auth = AuthStore::open(&cfg.data_dir)?;
