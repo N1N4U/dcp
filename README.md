@@ -86,35 +86,28 @@ Switch modes, stop/start, or restart tunnels anytime from the dashboard on port 
 
 ## <img src="https://api.iconify.design/lucide/server.svg?color=%2358a6ff" width="18" align="absmiddle" /> VPS / Linux Setup
 
+One command installs the binary, runs interactive setup (port + tunnel mode), creates your first API key, enables the `systemd`/`OpenRC` service, and starts DCP:
+
 ```sh
-# 1. Install
 curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/devices/vps/install.sh | sh
-
-# 2. Initialize
-dcp init --admin-port 5555 --mcp-port 55555 --tunnel local
-
-# 3. Create an API key
-dcp key create --label gemini --scope "*" --ttl never
-
-# 4. Optional: add a hard-jailed repo route
-dcp route add myapp /path/to/myapp
-
-# 5. Start
-dcp start
 ```
 
-Other CLI commands:
+Common CLI commands:
 
 ```sh
+dcp.sh start       # Enable on boot & start service
+dcp.sh stop        # Stop & disable on boot (stays stopped after reboot)
+dcp.sh restart     # Restart service
+dcp.sh logs        # View recent logs
 dcp status
 dcp key list
+dcp key create --label gemini --scope "*" --ttl never
 dcp key revoke <ID>
-dcp route list
-dcp route remove <SLUG>
 dcp update [--auto-install]
+dcp.sh uninstall
 ```
 
-**Run as a service:**
+**Manual service files (optional):**
 - `›` Debian / Ubuntu (`systemd`) — [deploy/dcp.service](deploy/dcp.service)
 - `›` Alpine (`OpenRC`) — [deploy/dcp.openrc](deploy/dcp.openrc)
 - `›` Windows (Inno Setup) — [deploy/dcp-setup.iss](deploy/dcp-setup.iss)
@@ -202,7 +195,9 @@ See [docs/ENDPOINTS.md](docs/ENDPOINTS.md) for the complete HTTP, OAuth, and Adm
 │   └── dcp-daemon/     axum HTTP servers (MCP + Admin UI), updater, dcp-core binary
 ├── desktop/            Tauri v2 launcher + system tray (dcp.exe)
 ├── ui/                 Svelte 5 dashboard embedded via rust-embed
-├── deploy/             systemd, OpenRC, Windows setup wizard, Linux install.sh
+├── deploy/             systemd, OpenRC, Windows setup wizard
+├── devices/            platform installers (vps/, linux/)
+├── cli/                portable CLI wrapper (dcp.sh)
 └── docs/ENDPOINTS.md   full HTTP, OAuth, Admin API, and tool reference
 ```
 
