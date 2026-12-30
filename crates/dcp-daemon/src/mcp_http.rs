@@ -598,7 +598,7 @@ async fn oauth_authorize_post(
                 &form.code_challenge,
                 &form.code_challenge_method,
                 &form.scope,
-                Some("Invalid API key or username/password."),
+                Some("Invalid API key."),
             )),
         )
             .into_response();
