@@ -236,6 +236,14 @@ async fn main() -> Result<()> {
                     println!("  /mcp/d/{slug} -> {}", r.path.display());
                 }
             }
+            if let Ok(check) = updater::check_for_update().await {
+                println!("Version : {}", check.current_version);
+                if check.update_available {
+                    println!("Update  : {} available (run `dcp update`)", check.latest_version);
+                } else {
+                    println!("Update  : up to date ({})", check.latest_version);
+                }
+            }
         }
         Commands::Api { action } => {
             let auth = AuthStore::open(&cfg.data_dir)?;
@@ -529,13 +537,14 @@ async fn main() -> Result<()> {
             if let Some(asset) = &check.asset {
                 println!("URL     : {}", asset.url);
                 println!("SHA-256 : {}", asset.sha256);
-                if (download || auto_install) && (!auto_install || check.update_available) {
+                if !auto_install || check.update_available {
                     let filename = asset.url.rsplit('/').next().unwrap_or("dcp-update.bin");
                     let dest = cfg.data_dir.join("updates").join(filename);
                     println!("Downloading & verifying...");
                     let verified = updater::download_and_verify(asset, &dest).await?;
                     println!("Verified SHA-256: {verified}");
                     println!("Saved to: {}", dest.display());
+                    let _ = download;
                     #[cfg(windows)]
                     if auto_install && dest.extension().and_then(|s| s.to_str()) == Some("exe") {
                         use std::os::windows::process::CommandExt;
@@ -544,6 +553,29 @@ async fn main() -> Result<()> {
                             .creation_flags(0x0000_0008)
                             .spawn();
                         std::process::exit(10);
+                    }
+                    #[cfg(target_os = "linux")]
+                    if dest.extension().and_then(|s| s.to_str()) == Some("gz") {
+                        if let Ok(cur_exe) = std::env::current_exe() {
+                            let tmp_dir = cfg.data_dir.join("updates").join("extract");
+                            let _ = std::fs::remove_dir_all(&tmp_dir);
+                            let _ = std::fs::create_dir_all(&tmp_dir);
+                            let ok = std::process::Command::new("tar")
+                                .args(["-xzf", &dest.display().to_string(), "-C", &tmp_dir.display().to_string()])
+                                .status()
+                                .map(|s| s.success())
+                                .unwrap_or(false);
+                            if ok {
+                                let new_bin = tmp_dir.join("dcp");
+                                if new_bin.exists() && std::fs::copy(&new_bin, &cur_exe).is_ok() {
+                                    println!("Updated {}. Restarting service if active...", cur_exe.display());
+                                    let _ = std::process::Command::new("systemctl")
+                                        .args(["restart", "dcp"])
+                                        .status();
+                                }
+                            }
+                            let _ = std::fs::remove_dir_all(&tmp_dir);
+                        }
                     }
                 }
             } else {
