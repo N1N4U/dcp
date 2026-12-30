@@ -3,7 +3,7 @@ set -eu
 
 # DCP — Device Control Protocol (Headless Linux VPS Installer)
 # Supports: Debian, Ubuntu, Fedora, Arch, Alpine (amd64 & arm64)
-# Usage: curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/vps/install.sh | sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/devices/vps/install.sh | sh
 
 REPO="N1N4U/dcp"
 INSTALL_DIR="/usr/local/bin"

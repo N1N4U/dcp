@@ -9,7 +9,17 @@ if [ -z "$BIN" ]; then
 fi
 
 case "${1:-status}" in
-  start|init|status|key|route|auth|update)
+  start)
+    if command -v systemctl >/dev/null 2>&1 && [ -f /etc/systemd/system/dcp.service ]; then
+      sudo systemctl enable --now dcp
+    elif command -v rc-service >/dev/null 2>&1 && [ -f /etc/init.d/dcp ]; then
+      sudo rc-update add dcp default
+      sudo rc-service dcp start
+    else
+      exec "$BIN" "$@"
+    fi
+    ;;
+  init|status|key|route|auth|update)
     exec "$BIN" "$@"
     ;;
   restart)
@@ -23,9 +33,10 @@ case "${1:-status}" in
     ;;
   stop)
     if command -v systemctl >/dev/null 2>&1; then
-      sudo systemctl stop dcp
+      sudo systemctl disable --now dcp
     elif command -v rc-service >/dev/null 2>&1; then
       sudo rc-service dcp stop
+      sudo rc-update del dcp default 2>/dev/null || true
     else
       pkill -f "dcp start" || true
     fi
