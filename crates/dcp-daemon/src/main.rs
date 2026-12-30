@@ -346,7 +346,13 @@ async fn main() -> Result<()> {
                         }
                         cfg.tunnel.mode = TunnelMode::CloudflareNamed;
                         cfg.save(&config_path)?;
-                        println!("Configured Cloudflared. Restart DCP to apply.");
+                        println!("Configured Cloudflared. Restarting DCP...");
+                        #[cfg(target_os = "linux")]
+                        {
+                            let _ = std::process::Command::new("systemctl")
+                                .args(["restart", "dcp"])
+                                .status();
+                        }
                     }
                     "n" | "ngrok" => {
                         print!("ngrok Authtoken: ");
@@ -371,7 +377,13 @@ async fn main() -> Result<()> {
                         };
                         cfg.tunnel.mode = TunnelMode::Ngrok;
                         cfg.save(&config_path)?;
-                        println!("Configured ngrok. Restart DCP to apply.");
+                        println!("Configured ngrok. Restarting DCP...");
+                        #[cfg(target_os = "linux")]
+                        {
+                            let _ = std::process::Command::new("systemctl")
+                                .args(["restart", "dcp"])
+                                .status();
+                        }
                     }
                     "tc" | "trycloudflare" | "cloudflare-quick" => {
                         cfg.tunnel.mode = TunnelMode::CloudflareQuick;
