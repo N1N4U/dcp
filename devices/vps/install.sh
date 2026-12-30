@@ -113,6 +113,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Environment=HOME=${HOME:-/root}
 ExecStart=${INSTALL_DIR}/dcp start
 Restart=always
 RestartSec=5
