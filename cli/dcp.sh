@@ -19,7 +19,7 @@ case "${1:-status}" in
       exec "$BIN" "$@"
     fi
     ;;
-  init|status|key|route|auth|update)
+  init|status|s|api|a|tunnel|t|url|log|history|h|settings|se|key|route|auth|update|u)
     exec "$BIN" "$@"
     ;;
   restart)

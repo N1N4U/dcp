@@ -45,7 +45,38 @@ enum Commands {
         expose_ui: bool,
     },
     /// Show current config, routes, and tunnel dependency status
+    #[command(alias = "s")]
     Status,
+    /// Manage API keys (create, remove, list names only)
+    #[command(alias = "a")]
+    Api {
+        #[command(subcommand)]
+        action: ApiCmd,
+    },
+    /// Configure or switch tunnel mode and tokens
+    #[command(alias = "t")]
+    Tunnel {
+        #[command(subcommand)]
+        action: Option<TunnelCmd>,
+    },
+    /// Print the active MCP endpoint URL
+    Url,
+    /// Show recent daemon logs
+    #[command(alias = "logs")]
+    Log,
+    /// Show recent API / MCP tool communication history
+    #[command(alias = "h")]
+    History,
+    /// View or update core daemon settings
+    #[command(alias = "se")]
+    Settings {
+        #[arg(long)]
+        mcp_port: Option<u16>,
+        #[arg(long)]
+        admin_port: Option<u16>,
+        #[arg(long)]
+        bind: Option<String>,
+    },
     /// Manage persisted encrypted API keys
     Key {
         #[command(subcommand)]
@@ -62,6 +93,7 @@ enum Commands {
         action: AuthCmd,
     },
     /// Check or download verified updates from GitHub Releases latest.json
+    #[command(alias = "u")]
     Update {
         /// Download and verify SHA-256 into data_dir/updates
         #[arg(long)]
@@ -70,6 +102,28 @@ enum Commands {
         #[arg(long)]
         auto_install: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum ApiCmd {
+    /// Create a new API key with a label
+    Create {
+        name: String,
+        #[arg(long, default_value = "*")]
+        scope: String,
+        #[arg(long, default_value = "never")]
+        ttl: String,
+    },
+    /// Remove an API key by name (label) or ID
+    Remove { name: String },
+    /// List API key names (never prints raw keys)
+    List,
+}
+
+#[derive(Subcommand)]
+enum TunnelCmd {
+    /// Configure a specific tunnel: c|cloudflared, tc|trycloudflare, n|ngrok, l|local
+    Config { name: String },
 }
 
 #[derive(Subcommand)]
@@ -158,15 +212,238 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Status => {
-            println!("Config: {}", config_path.display());
-            println!("  Admin UI : http://{}:{}", cfg.bind, cfg.admin_port);
-            println!("  MCP      : http://{}:{}/mcp", cfg.bind, cfg.mcp_port);
-            println!("  Tunnel   : {:?}", cfg.tunnel.mode);
-            println!("  Mode     : {:?}", cfg.sensitive_mode);
-            println!("  Routes   : {}", cfg.routes.len());
-            for (slug, r) in &cfg.routes {
-                println!("    /mcp/d/{slug} -> {}", r.path.display());
+            let mcp_url = cfg
+                .tunnel
+                .public_url
+                .as_deref()
+                .map(|u| format!("{}/dcp", u.trim_end_matches('/')))
+                .unwrap_or_else(|| format!("http://{}:{}/dcp", cfg.bind, cfg.mcp_port));
+            println!("Config  : {}", config_path.display());
+            println!("MCP URL : {mcp_url}");
+            println!("Admin   : http://{}:{}", cfg.bind, cfg.admin_port);
+            println!("Tunnel  : {:?}", cfg.tunnel.mode);
+            println!("Mode    : {:?}", cfg.sensitive_mode);
+            for bin in ["cloudflared", "ngrok"] {
+                let dep = check_dependency(bin);
+                println!(
+                    "  [{}] {bin}",
+                    if dep.installed { "ok" } else { "missing" }
+                );
             }
+            if !cfg.routes.is_empty() {
+                println!("Routes  : {}", cfg.routes.len());
+                for (slug, r) in &cfg.routes {
+                    println!("  /mcp/d/{slug} -> {}", r.path.display());
+                }
+            }
+        }
+        Commands::Api { action } => {
+            let auth = AuthStore::open(&cfg.data_dir)?;
+            match action {
+                ApiCmd::Create { name, scope, ttl } => {
+                    let dur = parse_ttl(&ttl)?;
+                    let (raw, meta) = auth.create_api_key(name, scope, dur).await?;
+                    println!("Name  : {}", meta.label);
+                    println!("ID    : {}", meta.id);
+                    println!("Scope : {}", meta.scope);
+                    println!("TTL   : {ttl}");
+                    println!("KEY   : {raw}");
+                    println!("(Save this key now — it will not be shown again.)");
+                }
+                ApiCmd::Remove { name } => {
+                    let keys = auth.list_api_keys().await;
+                    let target = keys.into_iter().find(|k| k.label == name || k.id == name);
+                    match target {
+                        Some(k) => {
+                            let ok = auth.revoke_api_key(&k.id).await?;
+                            println!("{}", if ok { "Removed." } else { "Key not found." });
+                        }
+                        None => println!("Key not found: {name}"),
+                    }
+                }
+                ApiCmd::List => {
+                    let keys = auth.list_api_keys().await;
+                    if keys.is_empty() {
+                        println!("No API keys found.");
+                    } else {
+                        for k in keys {
+                            println!(
+                                "{}  (id={}, scope={}, expires={:?})",
+                                k.label, k.id, k.scope, k.expires_at
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Commands::Tunnel { action } => {
+            use std::io::{self, Write};
+            let auth = AuthStore::open(&cfg.data_dir)?;
+            match action {
+                None => {
+                    println!("Current tunnel mode: {:?}", cfg.tunnel.mode);
+                    println!();
+                    println!("  1) local          (l)  — Local / LAN only");
+                    println!("  2) trycloudflare  (tc) — Temporary HTTPS (no token)");
+                    println!("  3) cloudflared    (c)  — Permanent domain (token + domain)");
+                    println!("  4) ngrok          (n)  — ngrok tunnel (token)");
+                    print!("\nSelect [1-4]: ");
+                    io::stdout().flush()?;
+                    let mut input = String::new();
+                    io::stdin().read_line(&mut input)?;
+                    match input.trim() {
+                        "1" | "l" | "local" => cfg.tunnel.mode = TunnelMode::Local,
+                        "2" | "tc" | "trycloudflare" | "cloudflare-quick" => {
+                            cfg.tunnel.mode = TunnelMode::CloudflareQuick
+                        }
+                        "3" | "c" | "cloudflared" | "cloudflare-named" => {
+                            cfg.tunnel.mode = TunnelMode::CloudflareNamed
+                        }
+                        "4" | "n" | "ngrok" => cfg.tunnel.mode = TunnelMode::Ngrok,
+                        "" => {
+                            println!("No change.");
+                            return Ok(());
+                        }
+                        other => {
+                            println!("Unknown option: {other}");
+                            return Ok(());
+                        }
+                    }
+                    cfg.save(&config_path)?;
+                    println!("Tunnel mode set to {:?}. Restart DCP to apply.", cfg.tunnel.mode);
+                }
+                Some(TunnelCmd::Config { name }) => match name.to_lowercase().as_str() {
+                    "c" | "cf" | "cloudflared" | "cloudflare-named" => {
+                        print!("Public domain (e.g. https://pc.example.com): ");
+                        io::stdout().flush()?;
+                        let mut domain = String::new();
+                        io::stdin().read_line(&mut domain)?;
+                        let domain = domain.trim();
+                        if !domain.is_empty() {
+                            cfg.tunnel.public_url = Some(domain.to_string());
+                        }
+                        print!("Cloudflare Tunnel Token: ");
+                        io::stdout().flush()?;
+                        let mut token = String::new();
+                        io::stdin().read_line(&mut token)?;
+                        let token = token.trim();
+                        if !token.is_empty() {
+                            let mut secrets = auth.get_secrets().await;
+                            secrets.cloudflare_tunnel_token = Some(token.to_string());
+                            auth.update_secrets(secrets).await?;
+                        }
+                        cfg.tunnel.mode = TunnelMode::CloudflareNamed;
+                        cfg.save(&config_path)?;
+                        println!("Configured Cloudflared. Restart DCP to apply.");
+                    }
+                    "n" | "ngrok" => {
+                        print!("ngrok Authtoken: ");
+                        io::stdout().flush()?;
+                        let mut token = String::new();
+                        io::stdin().read_line(&mut token)?;
+                        let token = token.trim();
+                        if !token.is_empty() {
+                            let mut secrets = auth.get_secrets().await;
+                            secrets.ngrok_authtoken = Some(token.to_string());
+                            auth.update_secrets(secrets).await?;
+                        }
+                        print!("Optional static domain (leave blank for auto): ");
+                        io::stdout().flush()?;
+                        let mut domain = String::new();
+                        io::stdin().read_line(&mut domain)?;
+                        let domain = domain.trim();
+                        cfg.tunnel.ngrok_domain = if domain.is_empty() {
+                            None
+                        } else {
+                            Some(domain.to_string())
+                        };
+                        cfg.tunnel.mode = TunnelMode::Ngrok;
+                        cfg.save(&config_path)?;
+                        println!("Configured ngrok. Restart DCP to apply.");
+                    }
+                    "tc" | "trycloudflare" | "cloudflare-quick" => {
+                        cfg.tunnel.mode = TunnelMode::CloudflareQuick;
+                        cfg.save(&config_path)?;
+                        println!("Configured trycloudflare (no token needed). Restart DCP to apply.");
+                    }
+                    "l" | "local" => {
+                        cfg.tunnel.mode = TunnelMode::Local;
+                        cfg.save(&config_path)?;
+                        println!("Configured local mode (no token needed). Restart DCP to apply.");
+                    }
+                    other => {
+                        println!("Unknown tunnel '{other}'. Use: c | tc | n | l");
+                    }
+                },
+            }
+        }
+        Commands::Url => {
+            let mcp_url = cfg
+                .tunnel
+                .public_url
+                .as_deref()
+                .map(|u| format!("{}/dcp", u.trim_end_matches('/')))
+                .unwrap_or_else(|| format!("http://{}:{}/dcp", cfg.bind, cfg.mcp_port));
+            println!("{mcp_url}");
+        }
+        Commands::Log => {
+            #[cfg(target_os = "linux")]
+            {
+                let status = std::process::Command::new("journalctl")
+                    .args(["-u", "dcp", "-n", "50", "--no-pager"])
+                    .status();
+                if status.is_err() {
+                    println!("No journalctl logs available. Check {}", cfg.data_dir.join("audit.jsonl").display());
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                println!("Logs file: {}", cfg.data_dir.join("audit.jsonl").display());
+            }
+        }
+        Commands::History => {
+            let audit_path = cfg.data_dir.join("audit.jsonl");
+            match std::fs::read_to_string(&audit_path) {
+                Ok(content) => {
+                    let lines: Vec<&str> = content.lines().collect();
+                    let start = lines.len().saturating_sub(25);
+                    if lines.is_empty() {
+                        println!("No history yet.");
+                    } else {
+                        for line in &lines[start..] {
+                            println!("{line}");
+                        }
+                    }
+                }
+                Err(_) => println!("No history found at {}", audit_path.display()),
+            }
+        }
+        Commands::Settings {
+            mcp_port,
+            admin_port,
+            bind,
+        } => {
+            let mut changed = false;
+            if let Some(p) = mcp_port {
+                cfg.mcp_port = p;
+                changed = true;
+            }
+            if let Some(p) = admin_port {
+                cfg.admin_port = p;
+                changed = true;
+            }
+            if let Some(b) = bind {
+                cfg.bind = b;
+                changed = true;
+            }
+            if changed {
+                cfg.save(&config_path)?;
+                println!("Settings saved. Restart DCP to apply.");
+            }
+            println!("  bind       : {}", cfg.bind);
+            println!("  mcp_port   : {}", cfg.mcp_port);
+            println!("  admin_port : {}", cfg.admin_port);
+            println!("  expose_ui  : {}", cfg.expose_ui);
         }
         Commands::Key { action } => {
             let auth = AuthStore::open(&cfg.data_dir)?;
