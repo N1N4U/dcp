@@ -1,5 +1,5 @@
 // DCP — Device Control Protocol (Tauri v2 Desktop Window + Advanced System Tray)
-// Starts headless `dcp.exe` if not running, shows the Svelte 5 dashboard at :5555,
+// Starts the headless daemon if not running, shows the Svelte 5 dashboard at :5555,
 // and provides a rich right-click system tray menu.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -44,21 +44,24 @@ fn ensure_daemon_started() -> bool {
         .map(|p| p.into_os_string())
         .unwrap_or_else(|| if cfg!(windows) { "dcp.exe".into() } else { "dcp".into() });
 
-    // Check for update on startup before launching daemon & UI.
-    // Exit code 10 means installer was launched silently and will reopen dcp.exe.
-    let mut upd = Command::new(&bin);
-    upd.args(["update", "--auto-install"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
+    // macOS updates download a DMG for manual installation. Don't block launch on it.
+    #[cfg(not(target_os = "macos"))]
     {
-        use std::os::windows::process::CommandExt;
-        upd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    if let Ok(status) = upd.status() {
-        if status.code() == Some(10) {
-            return false;
+        // Exit code 10 means installer was launched silently and will reopen dcp.exe.
+        let mut upd = Command::new(&bin);
+        upd.args(["update", "--auto-install"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            upd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        if let Ok(status) = upd.status() {
+            if status.code() == Some(10) {
+                return false;
+            }
         }
     }
 
@@ -177,6 +180,8 @@ fn main() {
                         }
                     }
                     "browser" => {
+                        #[cfg(target_os = "macos")]
+                        let _ = Command::new("/usr/bin/open").arg("http://127.0.0.1:5555").spawn();
                         #[cfg(windows)]
                         let _ = Command::new("cmd").args(["/C", "start", "", "http://127.0.0.1:5555"]).spawn();
                     }
