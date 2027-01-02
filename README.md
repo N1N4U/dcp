@@ -57,7 +57,15 @@ curl -fsSL https://raw.githubusercontent.com/N1N4U/dcp/main/devices/linux/instal
 ```
 
 ### ▸ macOS (Apple Silicon & Intel)
-Download the universal installer (`dcp-macos-universal.dmg`) from [Releases](https://github.com/N1N4U/dcp/releases).
+1. Download `dcp-macos-universal.dmg` from [Releases](https://github.com/N1N4U/dcp/releases) and open it.
+2. Drag **DCP.app** to **Applications**, then eject the disk image.
+3. Open **DCP** from Applications. The app starts its bundled daemon and opens the dashboard.
+
+Closing the window keeps DCP running. Use the menu bar icon to reopen it or choose **Stop Daemon & Quit** before replacing the app with a newer version.
+
+The app is ad-hoc signed and is not notarized by Apple. macOS may block it on first launch. Only if you trust the download, go to **System Settings → Privacy & Security** and choose **Open Anyway** for DCP.
+
+For terminal access, run `/Applications/DCP.app/Contents/MacOS/dcp status` after installation.
 
 ### ▸ Connect your AI
 1. Open **DCP**, go to **API Keys**, and generate a `dcp-` API key.
